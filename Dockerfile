@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1.95-bookworm AS builder
+FROM rust:1.95-trixie AS builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/app/target \
     mkdir -p /app/build && \
     cp /app/target/release/splittarr /app/build/splittarr
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 ENV SPLITTARR_DATA_DIR=/config
 

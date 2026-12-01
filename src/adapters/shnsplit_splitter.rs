@@ -511,7 +511,8 @@ fn decoder_args(referenced_paths: &[PathBuf]) -> Vec<&'static str> {
     if referenced_paths.is_empty() || !referenced_paths.iter().all(|path| is_flac_file(path)) {
         return Vec::new();
     }
-    vec!["-i", "flac flac -cd -s %f"]
+    // shntool truncates the WAVE_FORMAT_EXTENSIBLE header flac writes above 16 bits; the encoder then rejects it.
+    vec!["-i", "flac flac -cd -s --force-legacy-wave-format %f"]
 }
 
 fn detect_generated_tracks(
@@ -1020,7 +1021,10 @@ exit 0
     fn uses_explicit_flac_decoder_for_flac_inputs() {
         let args = decoder_args(&[PathBuf::from("album.flac")]);
 
-        assert_eq!(args, vec!["-i", "flac flac -cd -s %f"]);
+        assert_eq!(
+            args,
+            vec!["-i", "flac flac -cd -s --force-legacy-wave-format %f"]
+        );
     }
 
     #[test]
@@ -1158,8 +1162,11 @@ exit 0
         let args = fs::read_to_string(args_log).unwrap();
         let args = args.lines().collect::<Vec<_>>();
 
-        assert!(args.contains(&"-i"));
-        assert!(args.contains(&"flac flac -cd -s %f"));
+        let decoder_index = args.iter().position(|arg| *arg == "-i").unwrap() + 1;
+        assert_eq!(
+            args[decoder_index],
+            "flac flac -cd -s --force-legacy-wave-format %f"
+        );
         let cue_arg_index = args.iter().position(|arg| *arg == "-f").unwrap() + 1;
         assert_eq!(args[cue_arg_index], "album.cue");
     }
