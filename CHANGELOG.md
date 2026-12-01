@@ -1,6 +1,12 @@
 # Changelog
 
 - - -
+## [v0.6.2](https://github.com/gnarr/splittarr/compare/b61ca8606909f7d19f5c406a6aed429b238e07ea..v0.6.2) - 2026-12-01
+#### Bug Fixes
+- split 24-bit and non-CD-quality FLAC at the right positions - ([b61ca86](https://github.com/gnarr/splittarr/commit/b61ca8606909f7d19f5c406a6aed429b238e07ea)) - Aleksandr Kuznetsov
+
+- - -
+
 ## [v0.6.1](https://github.com/gnarr/splittarr/compare/c744cb37f911fde8fa39c21d2c3f12307590c16c..v0.6.1) - 2026-11-21
 #### Bug Fixes
 - (**ci**) run release on pull_request_target so fork merges get a write token - ([ac8fcea](https://github.com/gnarr/splittarr/commit/ac8fcea48b5f3dcda4b8550d4431c38d86d7b12c)) - Gunnar Cortes
