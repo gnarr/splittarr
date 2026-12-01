@@ -63,13 +63,15 @@ The UI includes:
 When running Splittarr directly on the host, these tools need to be installed and available on `PATH`:
 
 * `shnsplit`
-* `flac`
+* `flac` with `--force-legacy-wave-format` support: upstream 1.4.3 or newer, or Debian's `1.4.2+ds-2` (bookworm) or newer. Splittarr passes this option on every FLAC split, so an older flac fails them all.
 
 On Debian/Ubuntu-based systems, these are typically provided by:
 
 ```bash
 sudo apt install shntool flac cuetools
 ```
+
+Splitting anything other than 44.1 kHz 16-bit audio, such as 24-bit or 48 kHz FLAC, also needs shntool `3.0.10+git20130108` or newer (Debian trixie or later). Older shntool, including Debian bookworm's `3.0.10-1`, cuts such audio at the wrong positions.
 
 When running the Docker image, the required tools are already installed in the image.
 
