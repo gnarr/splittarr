@@ -1,12 +1,9 @@
 name: Release beta
 
 "on":
-  pull_request_target:
+  push:
     branches:
       - feat/in-process-splitter
-    types:
-      - closed
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,20 +21,13 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     outputs:
-      ref: ${{ steps.ref.outputs.ref }}
       version: ${{ steps.version.outputs.version }}
 
     steps:
-      - name: Select source commit
-        id: ref
-        run: echo "ref=${{ github.event.pull_request.merge_commit_sha || github.sha }}" >> "$GITHUB_OUTPUT"
-
       - name: Checkout tags
         uses: actions/checkout@v6
         with:
-          ref: ${{ steps.ref.outputs.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -71,8 +61,6 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.version.outputs.ref }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
