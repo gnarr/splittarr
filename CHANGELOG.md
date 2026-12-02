@@ -1,6 +1,30 @@
 # Changelog
 
 - - -
+## [v0.6.3](https://github.com/gnarr/splittarr/compare/1e51c39f760bc71b470e1c69e2cd24e063246ea3..v0.6.3) - 2026-12-02
+#### Bug Fixes
+- (**deps**) update rust crate config to 0.15.0 - ([7a51ff9](https://github.com/gnarr/splittarr/commit/7a51ff975a0336fefed47e111791a0a6ad24f399)) - renovate[bot]
+- (**deps**) update rust crate base64 to 0.23 - ([43b5bc5](https://github.com/gnarr/splittarr/commit/43b5bc5d3a848576dee90dc98e58709347dbc130)) - renovate[bot]
+#### Continuous Integration
+- run fmt, clippy and tests on pull requests - ([6308259](https://github.com/gnarr/splittarr/commit/6308259b3f7b4babdd4c9bad4a69f9eecb719b61)) - Gunnar Cortes
+- check that PR titles are conventional commits - ([fc78e1f](https://github.com/gnarr/splittarr/commit/fc78e1f6bfea02f659da6944833075bd59b46244)) - Gunnar Cortes
+#### Miscellaneous Chores
+- (**deps**) update rust crate uuid to v1.29.3 - ([744677f](https://github.com/gnarr/splittarr/commit/744677f54803743d6eb34db001a61967a16a9cf9)) - renovate[bot]
+- (**deps**) update rust docker tag to v1.100 - ([34b3c79](https://github.com/gnarr/splittarr/commit/34b3c799914cd77b45d44feb2340848bcd966c83)) - renovate[bot]
+- (**deps**) update rust crate tokio to v1.54.1 - ([d599411](https://github.com/gnarr/splittarr/commit/d59941131ef516e2dba3cee239d5930ad5ee6292)) - renovate[bot]
+- (**deps**) update rust crate regex to v1.13.2 - ([0292d2a](https://github.com/gnarr/splittarr/commit/0292d2a3b84c3021685f3683282abfa634ab5e5b)) - renovate[bot]
+- (**deps**) update rust crate walkdir to v2.5.1 - ([0942296](https://github.com/gnarr/splittarr/commit/09422966c44bec13df0ac7c8ac80ec3770a3e353)) - renovate[bot]
+- (**deps**) update rust crate serde_json to v1.0.154 - ([a389205](https://github.com/gnarr/splittarr/commit/a389205d56e7f87554db54329455a57c304e336b)) - renovate[bot]
+- (**deps**) update rust crate serde to v1.0.229 - ([468cfee](https://github.com/gnarr/splittarr/commit/468cfee8a808bc4e176af6a5e7401543179647a8)) - renovate[bot]
+- (**deps**) update rust crate encoding_rs to v0.8.44 - ([7f590fd](https://github.com/gnarr/splittarr/commit/7f590fd0c120b2ad3a35ef9a1990cc4121d3a70e)) - renovate[bot]
+- (**deps**) update rust crate clap to v4.6.10 - ([b42dc31](https://github.com/gnarr/splittarr/commit/b42dc31e8d9a58cdb2fa6b190c968944e6ee0b76)) - renovate[bot]
+- (**deps**) update rust crate chrono to v0.4.45 - ([895b2f2](https://github.com/gnarr/splittarr/commit/895b2f209131efaecc87b9bc48f896a934704a4c)) - renovate[bot]
+- (**deps**) update rust crate async-trait to v0.1.92 - ([e04f992](https://github.com/gnarr/splittarr/commit/e04f9924c20aacfc2ca70c70914dda1350ff0bb8)) - renovate[bot]
+- (**deps**) update rust crate anyhow to v1.0.105 - ([0b19f9c](https://github.com/gnarr/splittarr/commit/0b19f9cc7e8ef1108ffe98aaa480e27be15caf6f)) - renovate[bot]
+- add renovate.json - ([1e51c39](https://github.com/gnarr/splittarr/commit/1e51c39f760bc71b470e1c69e2cd24e063246ea3)) - renovate[bot]
+
+- - -
+
 ## [v0.6.2](https://github.com/gnarr/splittarr/compare/b61ca8606909f7d19f5c406a6aed429b238e07ea..v0.6.2) - 2026-12-01
 #### Bug Fixes
 - split 24-bit and non-CD-quality FLAC at the right positions - ([b61ca86](https://github.com/gnarr/splittarr/commit/b61ca8606909f7d19f5c406a6aed429b238e07ea)) - Aleksandr Kuznetsov
