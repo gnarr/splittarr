@@ -75,7 +75,7 @@ jobs:
           fi
 
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.release_input.outputs.mode == 'republish' && steps.release_input.outputs.version_tag || 'main' }}
           fetch-depth: 0
@@ -366,7 +366,7 @@ jobs:
 
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.release.outputs.version_tag }}
 
@@ -465,7 +465,7 @@ jobs:
 
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.release.outputs.version_tag }}
 
