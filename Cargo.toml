@@ -27,7 +27,7 @@ base64 = "0.23"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 config = "0.15.0"
-directories = "4.0.1"
+directories = "6.0.0"
 encoding_rs = "0.8"
 maud = { version = "0.27", features = ["axum"] }
 rcue = "0.1.3"
