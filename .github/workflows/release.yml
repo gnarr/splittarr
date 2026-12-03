@@ -75,7 +75,7 @@ jobs:
           fi
 
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.release_input.outputs.mode == 'republish' && steps.release_input.outputs.version_tag || 'main' }}
           fetch-depth: 0
@@ -194,7 +194,7 @@ jobs:
       - name: Restore cargo-edit
         id: cargo_edit_cache
         if: steps.release_input.outputs.mode == 'auto'
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-set-version
           key: cargo-edit-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_EDIT_VERSION }}
@@ -366,7 +366,7 @@ jobs:
 
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.release.outputs.version_tag }}
 
@@ -465,7 +465,7 @@ jobs:
 
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.release.outputs.version_tag }}
 
@@ -486,7 +486,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download image digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: digest-*
           path: ${{ runner.temp }}/digests
@@ -564,7 +564,7 @@ jobs:
           short-description: Splits single-file albums for Lidarr using included CUE files
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: ${{ runner.temp }}/release-notes
