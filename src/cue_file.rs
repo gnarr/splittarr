@@ -9,10 +9,10 @@ use rcue::cue::Cue;
 use rcue::parser::parse;
 use tempfile::{Builder, TempPath};
 
-pub(crate) const DEFAULT_LEGACY_ENCODING_LABELS: &[&str] = &["windows-1251", "windows-1250"];
+pub const DEFAULT_LEGACY_ENCODING_LABELS: &[&str] = &["windows-1251", "windows-1250"];
 
 #[derive(Debug, Clone)]
-pub(crate) struct CueReader {
+pub struct CueReader {
     legacy_encodings: Arc<[&'static Encoding]>,
 }
 
@@ -53,7 +53,7 @@ impl CueReader {
     /// `command_path` is relative to the cue directory for UTF-8 sheets. Legacy
     /// sheets get an absolute path to a UTF-8 copy in the system temp directory,
     /// removed when the `PreparedCue` is dropped.
-    pub fn prepare(&self, cue_path: &Path, strict: bool) -> Result<PreparedCue> {
+    pub(crate) fn prepare(&self, cue_path: &Path, strict: bool) -> Result<PreparedCue> {
         let decoded = self.decode(cue_path, strict)?;
         let Some(legacy) = decoded.legacy else {
             let file_name = cue_path

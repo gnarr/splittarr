@@ -1,0 +1,379 @@
+//! Runs whole monitor cycles over real files and states what each kind of split outcome does to a download.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use tempfile::{tempdir, TempDir};
+
+use splittarr::adapters::filesystem_cleanup::FilesystemTrackCleanup;
+use splittarr::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+use splittarr::adapters::filesystem_cue_scanner::FilesystemCueScanner;
+use splittarr::adapters::filesystem_download_log::FilesystemDownloadLog;
+use splittarr::adapters::sqlite_download_store::SqliteDownloadStore;
+use splittarr::application::ports::{
+    CueSplitter, DownloadStore, ManualImportRequest, ManualImportResult, ManualImportTrigger,
+    QueueSource,
+};
+use splittarr::application::service::{MonitorService, ProcessingAdapters};
+use splittarr::cue_file::{CueReader, DEFAULT_LEGACY_ENCODING_LABELS};
+use splittarr::domain::{
+    CueSheetStatus, DownloadLifecycleState, FailedImportCandidate, QueueSnapshot, SplitOutcome,
+    TrackCleanupStatus, TrackedDownload,
+};
+
+use crate::common::audio::{write_file, Audio, AudioFormat};
+use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
+use crate::common::splitter::{split, SplitterSettings};
+use crate::common::tracks::entries;
+
+const DOWNLOAD_ID: &str = "download-1";
+
+/// Lidarr's queue: the download is listed as a failed import until `leave_queue` is called.
+struct Queue {
+    album_dir: PathBuf,
+    listed: Cell<bool>,
+}
+
+impl QueueSource for &Queue {
+    async fn queue_snapshot(&self) -> Result<QueueSnapshot> {
+        Ok(if self.listed.get() {
+            QueueSnapshot {
+                total_records: 1,
+                pages_fetched: 1,
+                active_download_ids: HashSet::from([DOWNLOAD_ID.to_owned()]),
+                failed_imports: vec![FailedImportCandidate {
+                    download_id: DOWNLOAD_ID.to_owned(),
+                    title: "Album".to_owned(),
+                    status: "completed".to_owned(),
+                    output_path: self.album_dir.to_string_lossy().into_owned(),
+                    tracked_download_state: "importFailed".to_owned(),
+                }],
+            }
+        } else {
+            QueueSnapshot {
+                total_records: 0,
+                pages_fetched: 1,
+                active_download_ids: HashSet::new(),
+                failed_imports: Vec::new(),
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct ManualImports {
+    requests: RefCell<Vec<ManualImportRequest>>,
+}
+
+impl ManualImportTrigger for &ManualImports {
+    async fn trigger_manual_import(
+        &self,
+        request: ManualImportRequest,
+    ) -> Result<ManualImportResult> {
+        self.requests.borrow_mut().push(request);
+        Ok(ManualImportResult::Disabled)
+    }
+}
+
+/// The splitter under test, counting its runs so a test can tell a re-split from a recorded result.
+struct CountingSplitter {
+    settings: SplitterSettings,
+    runs: Cell<usize>,
+}
+
+impl CueSplitter for &CountingSplitter {
+    async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+        self.runs.set(self.runs.get() + 1);
+        split(cue_path, &self.settings).await
+    }
+}
+
+struct Monitor {
+    _root: TempDir,
+    album_dir: PathBuf,
+    store: SqliteDownloadStore,
+    splitter: CountingSplitter,
+    manual_imports: ManualImports,
+}
+
+impl Monitor {
+    fn new() -> Self {
+        let root = tempdir().expect("a temporary directory can be created");
+        let album_dir = root.path().join("Artist - Album");
+        std::fs::create_dir(&album_dir).expect("the album directory can be created");
+        let store =
+            SqliteDownloadStore::open(root.path().join("data")).expect("the download store opens");
+        Self {
+            _root: root,
+            album_dir,
+            store,
+            splitter: CountingSplitter {
+                settings: SplitterSettings::default(),
+                runs: Cell::new(0),
+            },
+            manual_imports: ManualImports::default(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.album_dir.join(name)
+    }
+
+    /// Runs one monitor cycle per entry: `true` while Lidarr still lists the download.
+    async fn run_cycles(&self, listed: &[bool]) {
+        let queue = Queue {
+            album_dir: self.album_dir.clone(),
+            listed: Cell::new(true),
+        };
+        let cue_reader =
+            CueReader::new(DEFAULT_LEGACY_ENCODING_LABELS).expect("the default labels are valid");
+        let service = MonitorService::new(
+            &queue,
+            self.store.clone(),
+            ProcessingAdapters {
+                cue_scanner: FilesystemCueScanner::new(),
+                cue_input_inspector: FilesystemCueInputInspector::new(cue_reader),
+                cue_splitter: &self.splitter,
+                manual_import: &self.manual_imports,
+                download_log: FilesystemDownloadLog::new(true),
+                track_cleanup: FilesystemTrackCleanup::new(),
+            },
+            60,
+        );
+        for listed in listed {
+            queue.listed.set(*listed);
+            service.run_once().await.expect("a monitor cycle runs");
+        }
+    }
+
+    async fn download(&self) -> TrackedDownload {
+        self.store
+            .get_tracked_download(DOWNLOAD_ID)
+            .await
+            .expect("the store answers")
+            .expect("the download is tracked")
+    }
+
+    fn track_paths(download: &TrackedDownload) -> Vec<PathBuf> {
+        download
+            .cue_sheets
+            .iter()
+            .flat_map(|cue_sheet| &cue_sheet.tracks)
+            .map(|track| PathBuf::from(&track.path))
+            .collect()
+    }
+}
+
+fn album(monitor: &Monitor, first_index: u64) {
+    Audio::noise(AudioFormat::CD, 450, 1).write_flac(&monitor.path("Album.flac"));
+    CueSheet::album(vec![CueFile::wave(
+        "Album.flac",
+        vec![
+            CueTrack::audio("One", first_index),
+            CueTrack::audio("Two", 167),
+            CueTrack::audio("Three", 301),
+        ],
+    )])
+    .write(&monitor.path("Album.cue"));
+}
+
+#[tokio::test]
+async fn a_split_album_is_handed_to_manual_import_and_cleaned_up_once_it_leaves_the_queue() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+    let tracks = [
+        monitor.path("Artist - Album - 01 - One.flac"),
+        monitor.path("Artist - Album - 02 - Two.flac"),
+        monitor.path("Artist - Album - 03 - Three.flac"),
+    ];
+
+    monitor.run_cycles(&[true, true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(download.last_error, None);
+    assert_eq!(download.cue_sheets.len(), 1);
+    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Split);
+    assert_eq!(Monitor::track_paths(&download), tracks);
+    assert_eq!(
+        monitor.splitter.runs.get(),
+        1,
+        "a download awaiting import is not split again"
+    );
+    let offered: Vec<Vec<PathBuf>> = monitor
+        .manual_imports
+        .requests
+        .borrow()
+        .iter()
+        .map(|request| request.generated_tracks.clone())
+        .collect();
+    assert_eq!(
+        offered,
+        [tracks.to_vec()],
+        "a download awaiting import is not processed again"
+    );
+
+    monitor.run_cycles(&[false]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(download.lifecycle_state, DownloadLifecycleState::Completed);
+    assert!(
+        download
+            .cue_sheets
+            .iter()
+            .flat_map(|cue_sheet| &cue_sheet.tracks)
+            .all(|track| track.cleanup_status == TrackCleanupStatus::Deleted),
+        "{download:?}"
+    );
+    assert!(tracks.iter().all(|track| !track.exists()));
+    assert_eq!(entries(&monitor.album_dir), ["Album.cue", "Album.flac"]);
+}
+
+#[tokio::test]
+async fn a_corrupt_image_fails_the_download_and_is_retried() {
+    let monitor = Monitor::new();
+    let mut image = b"fLaC".to_vec();
+    image.resize(64 * 1024, 0x55);
+    write_file(&monitor.path("Album.flac"), &image);
+    CueSheet::album(vec![CueFile::wave(
+        "Album.flac",
+        vec![CueTrack::audio("One", 0), CueTrack::audio("Two", 167)],
+    )])
+    .write(&monitor.path("Album.cue"));
+
+    monitor.run_cycles(&[true, true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(download.lifecycle_state, DownloadLifecycleState::Failed);
+    assert!(Monitor::track_paths(&download).is_empty());
+    assert_eq!(
+        monitor.splitter.runs.get(),
+        2,
+        "a failed cue is tried again"
+    );
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn a_cue_without_its_audio_is_skipped_and_the_download_awaits_import() {
+    let monitor = Monitor::new();
+    CueSheet::album(vec![CueFile::wave(
+        "Album.flac",
+        vec![CueTrack::audio("One", 0), CueTrack::audio("Two", 167)],
+    )])
+    .write(&monitor.path("Album.cue"));
+
+    monitor.run_cycles(&[true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Skipped);
+    assert!(Monitor::track_paths(&download).is_empty());
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn the_download_log_records_the_split() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+
+    monitor.run_cycles(&[true]).await;
+
+    let log = std::fs::read_to_string(monitor.path("splittarr.log"))
+        .expect("the download log is written next to the album");
+    for line in [
+        "Split status: Split; generated 3 track(s)",
+        "Final processing state: awaiting_import",
+        "Generated tracks total: 3",
+    ] {
+        assert!(log.contains(line), "the log must contain {line:?}:\n{log}");
+    }
+}
+
+mod pending {
+    use std::path::PathBuf;
+
+    use splittarr::domain::{CueSheetStatus, DownloadLifecycleState};
+
+    use crate::common::audio::{Audio, AudioFormat};
+    use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
+
+    use super::{album, Monitor};
+
+    #[tokio::test]
+    #[ignore = "pending: the in-process splitter writes the audio before track one's INDEX 01 as track 00"]
+    async fn an_album_with_hidden_audio_is_split_with_track_00_and_handed_to_manual_import() {
+        let monitor = Monitor::new();
+        album(&monitor, 33);
+        let tracks = [
+            monitor.path("Artist - Album - 00 - pregap.flac"),
+            monitor.path("Artist - Album - 01 - One.flac"),
+            monitor.path("Artist - Album - 02 - Two.flac"),
+            monitor.path("Artist - Album - 03 - Three.flac"),
+        ];
+
+        monitor.run_cycles(&[true]).await;
+
+        let download = monitor.download().await;
+        assert_eq!(
+            download.lifecycle_state,
+            DownloadLifecycleState::AwaitingImport
+        );
+        assert_eq!(download.last_error, None);
+        assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Split);
+        assert_eq!(Monitor::track_paths(&download), tracks);
+        let offered: Vec<Vec<PathBuf>> = monitor
+            .manual_imports
+            .requests
+            .borrow()
+            .iter()
+            .map(|request| request.generated_tracks.clone())
+            .collect();
+        assert_eq!(offered, [tracks.to_vec()]);
+    }
+
+    #[tokio::test]
+    #[ignore = "pending: the in-process splitter cuts AIFF into AIFF"]
+    async fn an_aiff_album_is_split_into_aiff_and_handed_to_manual_import() {
+        let monitor = Monitor::new();
+        Audio::noise(AudioFormat::CD, 450, 2).write_aiff(&monitor.path("Album.aiff"));
+        CueSheet::album(vec![CueFile::wave(
+            "Album.aiff",
+            vec![CueTrack::audio("One", 0), CueTrack::audio("Two", 167)],
+        )])
+        .write(&monitor.path("Album.cue"));
+        let tracks = [
+            monitor.path("Artist - Album - 01 - One.aiff"),
+            monitor.path("Artist - Album - 02 - Two.aiff"),
+        ];
+
+        monitor.run_cycles(&[true]).await;
+
+        let download = monitor.download().await;
+        assert_eq!(
+            download.lifecycle_state,
+            DownloadLifecycleState::AwaitingImport
+        );
+        assert_eq!(download.last_error, None);
+        assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Split);
+        assert_eq!(Monitor::track_paths(&download), tracks);
+        let offered: Vec<Vec<PathBuf>> = monitor
+            .manual_imports
+            .requests
+            .borrow()
+            .iter()
+            .map(|request| request.generated_tracks.clone())
+            .collect();
+        assert_eq!(offered, [tracks.to_vec()]);
+    }
+}

@@ -324,6 +324,17 @@ Run tests:
 cargo test
 ```
 
+The integration tests in `tests/` split real audio, so they need the same tools as a host install (see [Requirements](#requirements)).
+
+Two kinds of test are marked `#[ignore]`:
+
+- Tests in a `pending` module state behaviour the splitter does not have yet, and fail until it does.
+- `tests/split_real_music.rs` splits a freely licensed disc rip by the CUE sheet its ripper wrote. It downloads about 773 MB into `target/tmp/downloads`, Cargo's directory for integration-test data. The test names its rip with its licence and source. A file is checked against its SHA-1 when it is downloaded and reused on later runs until `cargo clean`. To run it:
+
+```bash
+cargo test --release --test split_real_music -- --ignored
+```
+
 ## Troubleshooting
 
 ### Splittarr finds no CUE files

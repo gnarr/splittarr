@@ -1,27 +1,21 @@
-mod adapters;
-mod application;
-mod bootstrap;
-mod cue_file;
-mod domain;
-
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use crate::adapters::filesystem_cleanup::FilesystemTrackCleanup;
-use crate::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
-use crate::adapters::filesystem_cue_scanner::FilesystemCueScanner;
-use crate::adapters::filesystem_download_log::FilesystemDownloadLog;
-use crate::adapters::gnudb_api::GnudbDiscReleaseLookup;
-use crate::adapters::lidarr_api::LidarrQueueSource;
-use crate::adapters::musicbrainz_api::FilesystemMusicBrainzDiscReleaseLookup;
-use crate::adapters::shnsplit_splitter::ShnsplitCueSplitter;
-use crate::adapters::sqlite_download_store::SqliteDownloadStore;
-use crate::adapters::web;
-use crate::application::service::{MonitorService, ProcessingAdapters};
-use crate::bootstrap::settings::{Cli, Settings};
-use crate::cue_file::CueReader;
+use splittarr::adapters::filesystem_cleanup::FilesystemTrackCleanup;
+use splittarr::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+use splittarr::adapters::filesystem_cue_scanner::FilesystemCueScanner;
+use splittarr::adapters::filesystem_download_log::FilesystemDownloadLog;
+use splittarr::adapters::gnudb_api::GnudbDiscReleaseLookup;
+use splittarr::adapters::lidarr_api::LidarrQueueSource;
+use splittarr::adapters::musicbrainz_api::FilesystemMusicBrainzDiscReleaseLookup;
+use splittarr::adapters::shnsplit_splitter::ShnsplitCueSplitter;
+use splittarr::adapters::sqlite_download_store::SqliteDownloadStore;
+use splittarr::adapters::web;
+use splittarr::application::service::{MonitorService, ProcessingAdapters};
+use splittarr::bootstrap::settings::{Cli, Settings};
+use splittarr::cue_file::CueReader;
 
 #[tokio::main]
 async fn main() -> Result<()> {
