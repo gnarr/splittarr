@@ -1,6 +1,14 @@
 # Changelog
 
 - - -
+## [v0.6.5](https://github.com/gnarr/splittarr/compare/29a28376a126b6bda43314b88d7d4b9f1bb5687c..v0.6.5) - 2026-12-08
+#### Bug Fixes
+- (**deps**) update rust crate walkdir to v3 - ([c21472f](https://github.com/gnarr/splittarr/commit/c21472fa91a1ffb3f0a8b13d3523246c9ad33269)) - renovate[bot]
+#### Miscellaneous Chores
+- (**deps**) update rust crate serde_json to v1.0.157 - ([29a2837](https://github.com/gnarr/splittarr/commit/29a28376a126b6bda43314b88d7d4b9f1bb5687c)) - renovate[bot]
+
+- - -
+
 ## [v0.6.4](https://github.com/gnarr/splittarr/compare/e9aa0e85db823bd3267921054f219212e01b5b59..v0.6.4) - 2026-12-03
 #### Bug Fixes
 - (**deps**) adapt reqwest 0.13 features - ([45ebec2](https://github.com/gnarr/splittarr/commit/45ebec2c8700db2d5fdbb9791b24e72008f14c46)) - Gunnar Cortes
