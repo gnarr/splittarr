@@ -1,6 +1,21 @@
 # Changelog
 
 - - -
+## [v0.6.4](https://github.com/gnarr/splittarr/compare/e9aa0e85db823bd3267921054f219212e01b5b59..v0.6.4) - 2026-12-03
+#### Bug Fixes
+- (**deps**) adapt reqwest 0.13 features - ([45ebec2](https://github.com/gnarr/splittarr/commit/45ebec2c8700db2d5fdbb9791b24e72008f14c46)) - Gunnar Cortes
+- (**deps**) update rust crate reqwest to 0.13.0 - ([51f3c2e](https://github.com/gnarr/splittarr/commit/51f3c2e962bbb85600f28d91842d634e3eb843a7)) - renovate[bot]
+- (**deps**) update rust crate thiserror to v2 - ([d59e42f](https://github.com/gnarr/splittarr/commit/d59e42f76e11e5172bd955a83a43c1c14afaa8a5)) - renovate[bot]
+- (**deps**) update rust crate directories to v6 - ([dc2f66a](https://github.com/gnarr/splittarr/commit/dc2f66aa9bf5b977888421d259297c52c8fd79be)) - renovate[bot]
+- (**deps**) update rust crate sha1 to 0.11 - ([e25c4b9](https://github.com/gnarr/splittarr/commit/e25c4b9235dfc3756188d7a8e29eaa1197f94cda)) - renovate[bot]
+- (**deps**) update rust crate rusqlite to 0.43.0 - ([e9aa0e8](https://github.com/gnarr/splittarr/commit/e9aa0e85db823bd3267921054f219212e01b5b59)) - renovate[bot]
+#### Miscellaneous Chores
+- (**deps**) update actions/download-artifact action to v8 - ([9b10edd](https://github.com/gnarr/splittarr/commit/9b10eddf8b561e4922a6702f0c85dff17dc40d43)) - renovate[bot]
+- (**deps**) update actions/checkout action to v7 - ([cfbd89e](https://github.com/gnarr/splittarr/commit/cfbd89e97d160e8600ef96a1f56d9df2804024ec)) - renovate[bot]
+- (**deps**) update actions/cache action to v6 - ([08021e4](https://github.com/gnarr/splittarr/commit/08021e42748e2df1dbfd223783d91ac60e1a9da6)) - renovate[bot]
+
+- - -
+
 ## [v0.6.3](https://github.com/gnarr/splittarr/compare/1e51c39f760bc71b470e1c69e2cd24e063246ea3..v0.6.3) - 2026-12-02
 #### Bug Fixes
 - (**deps**) update rust crate config to 0.15.0 - ([7a51ff9](https://github.com/gnarr/splittarr/commit/7a51ff975a0336fefed47e111791a0a6ad24f399)) - renovate[bot]
