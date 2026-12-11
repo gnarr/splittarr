@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "splittarr"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",

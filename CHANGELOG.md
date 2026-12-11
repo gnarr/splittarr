@@ -1,6 +1,16 @@
 # Changelog
 
 - - -
+## [v0.6.6](https://github.com/gnarr/splittarr/compare/d08d19a216b4438f22f9e656e0feef78ecf2542f..v0.6.6) - 2026-12-11
+#### Bug Fixes
+- (**deps**) update rust crate rusqlite to 0.44.0 - ([1d0cc54](https://github.com/gnarr/splittarr/commit/1d0cc5484a336971394a150bd95f3361c752ce3b)) - renovate[bot]
+#### Miscellaneous Chores
+- (**deps**) update rust crate chrono to v0.4.46 - ([2420463](https://github.com/gnarr/splittarr/commit/2420463fb00503183f5c8e27596c5901ce73b02e)) - renovate[bot]
+- (**deps**) update rust crate walkdir to v3.1.0 - ([5fb7820](https://github.com/gnarr/splittarr/commit/5fb7820969889ce5a011327588640bbb1a9e9733)) - renovate[bot]
+- (**deps**) update rust crate serde to v1.0.230 - ([d08d19a](https://github.com/gnarr/splittarr/commit/d08d19a216b4438f22f9e656e0feef78ecf2542f)) - renovate[bot]
+
+- - -
+
 ## [v0.6.5](https://github.com/gnarr/splittarr/compare/29a28376a126b6bda43314b88d7d4b9f1bb5687c..v0.6.5) - 2026-12-08
 #### Bug Fixes
 - (**deps**) update rust crate walkdir to v3 - ([c21472f](https://github.com/gnarr/splittarr/commit/c21472fa91a1ffb3f0a8b13d3523246c9ad33269)) - renovate[bot]
