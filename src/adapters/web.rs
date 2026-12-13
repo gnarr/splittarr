@@ -5,7 +5,7 @@ use axum::{
     routing::get,
     Router,
 };
-use maud::{html, Markup, PreEscaped, DOCTYPE};
+use maud::{html, Html as MaudHtml, DOCTYPE};
 
 use crate::application::ports::{DownloadHistoryRow, DownloadReadStore, DownloadStats};
 use crate::domain::{
@@ -121,7 +121,7 @@ where
                         }
                     }
                 }
-                script { (PreEscaped(HISTORY_SCRIPT)) }
+                script { (MaudHtml::from_already_escaped_const(HISTORY_SCRIPT)) }
             },
         ))
         .into_response(),
@@ -177,7 +177,7 @@ where
                 div id="download-detail-content" data-download-id=(&download.download_id) {
                     (download_content(&download))
                 }
-                script { (PreEscaped(DETAIL_SCRIPT)) }
+                script { (MaudHtml::from_already_escaped_const(DETAIL_SCRIPT)) }
             },
         ))
         .into_response(),
@@ -206,7 +206,7 @@ where
     }
 }
 
-fn page(title: &str, body: Markup) -> String {
+fn page(title: &str, body: MaudHtml) -> String {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -224,7 +224,7 @@ fn page(title: &str, body: Markup) -> String {
     .into_string()
 }
 
-fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
+fn status_content(config: &StatusConfig, stats: &DownloadStats) -> MaudHtml {
     html! {
         section class="panel" {
             h2 { "General" }
@@ -347,7 +347,7 @@ fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
     }
 }
 
-fn feature_badge(enabled: bool) -> Markup {
+fn feature_badge(enabled: bool) -> MaudHtml {
     if enabled {
         html! { span class="status status-ok" { "enabled" } }
     } else {
@@ -355,7 +355,7 @@ fn feature_badge(enabled: bool) -> Markup {
     }
 }
 
-fn download_row(download: &DownloadHistoryRow) -> Markup {
+fn download_row(download: &DownloadHistoryRow) -> MaudHtml {
     html! {
         tr id=(format!("download-row-{}", download.download_id)) data-download-id=(&download.download_id) {
             td {
@@ -373,7 +373,7 @@ fn download_row(download: &DownloadHistoryRow) -> Markup {
     }
 }
 
-fn download_rows(downloads: &[DownloadHistoryRow]) -> Markup {
+fn download_rows(downloads: &[DownloadHistoryRow]) -> MaudHtml {
     html! {
         @for download in downloads {
             (download_row(download))
@@ -381,7 +381,7 @@ fn download_rows(downloads: &[DownloadHistoryRow]) -> Markup {
     }
 }
 
-fn download_content(download: &TrackedDownload) -> Markup {
+fn download_content(download: &TrackedDownload) -> MaudHtml {
     html! {
         h1 { (&download.title) }
         section class="panel grid" {
@@ -465,7 +465,7 @@ fn download_content(download: &TrackedDownload) -> Markup {
     }
 }
 
-fn input_row(input: &InputFile) -> Markup {
+fn input_row(input: &InputFile) -> MaudHtml {
     html! {
         tr {
             td { (input_kind_label(input.kind)) }
@@ -476,7 +476,7 @@ fn input_row(input: &InputFile) -> Markup {
     }
 }
 
-fn cue_card(cue: &CueSheet) -> Markup {
+fn cue_card(cue: &CueSheet) -> MaudHtml {
     html! {
         article class="card" {
             h3 class="path" { (&cue.path) }
@@ -492,7 +492,7 @@ fn cue_card(cue: &CueSheet) -> Markup {
     }
 }
 
-fn track_row(track: &GeneratedTrack) -> Markup {
+fn track_row(track: &GeneratedTrack) -> MaudHtml {
     html! {
         tr {
             td class="path" { (&track.path) }
@@ -735,7 +735,7 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    use super::{router, StatusConfig};
+    use super::{router, StatusConfig, DETAIL_SCRIPT, HISTORY_SCRIPT};
     use crate::application::ports::{DownloadHistoryRow, DownloadReadStore, DownloadStats};
     use crate::domain::{
         CueSheet, CueSheetStatus, DownloadLifecycleState, GeneratedTrack, InputFile, InputFileKind,
@@ -816,6 +816,7 @@ mod tests {
             .unwrap();
         let rendered = String::from_utf8(body.to_vec()).unwrap();
         assert!(rendered.contains("No downloads have been tracked yet."));
+        assert!(rendered.contains(&format!("<script>{HISTORY_SCRIPT}</script>")));
     }
 
     #[tokio::test]
@@ -878,6 +879,7 @@ mod tests {
         assert!(rendered.contains("Input Files"));
         assert!(rendered.contains("/downloads/album/album.cue"));
         assert!(rendered.contains("/downloads/album/01.flac"));
+        assert!(rendered.contains(&format!("<script>{DETAIL_SCRIPT}</script>")));
     }
 
     #[tokio::test]
