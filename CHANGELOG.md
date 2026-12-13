@@ -1,6 +1,16 @@
 # Changelog
 
 - - -
+## [v0.6.7](https://github.com/gnarr/splittarr/compare/b8ef6a90492acf2d87f46e11d0a6b815df77f2b3..v0.6.7) - 2026-12-13
+#### Bug Fixes
+- (**deps**) update rust crate maud to 0.28 - ([53fbcf8](https://github.com/gnarr/splittarr/commit/53fbcf84d8966ba8deada17d12684cd70cace1bb)) - renovate[bot]
+- (**web**) migrate templates to Maud 0.28 - ([b935658](https://github.com/gnarr/splittarr/commit/b935658971b9f3f724ef11deeea82f0f4c74eedf)) - Gunnar Cortes
+#### Miscellaneous Chores
+- (**deps**) update rust crate walkdir to v3.1.1 - ([7b05efd](https://github.com/gnarr/splittarr/commit/7b05efde4827aeaccb0731542641f77904997174)) - renovate[bot]
+- (**deps**) update rust crate tokio to v1.54.2 - ([b8ef6a9](https://github.com/gnarr/splittarr/commit/b8ef6a90492acf2d87f46e11d0a6b815df77f2b3)) - renovate[bot]
+
+- - -
+
 ## [v0.6.6](https://github.com/gnarr/splittarr/compare/d08d19a216b4438f22f9e656e0feef78ecf2542f..v0.6.6) - 2026-12-11
 #### Bug Fixes
 - (**deps**) update rust crate rusqlite to 0.44.0 - ([1d0cc54](https://github.com/gnarr/splittarr/commit/1d0cc5484a336971394a150bd95f3361c752ce3b)) - renovate[bot]
