@@ -5,24 +5,32 @@ use clap::Parser;
 
 use splittarr::adapters::filesystem_cleanup::FilesystemTrackCleanup;
 use splittarr::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+use splittarr::adapters::filesystem_cue_reader::FilesystemCueReader;
 use splittarr::adapters::filesystem_cue_scanner::FilesystemCueScanner;
 use splittarr::adapters::filesystem_download_log::FilesystemDownloadLog;
 use splittarr::adapters::gnudb_api::GnudbDiscReleaseLookup;
 use splittarr::adapters::lidarr_api::LidarrQueueSource;
 use splittarr::adapters::musicbrainz_api::FilesystemMusicBrainzDiscReleaseLookup;
-use splittarr::adapters::shnsplit_splitter::ShnsplitCueSplitter;
 use splittarr::adapters::sqlite_download_store::SqliteDownloadStore;
+use splittarr::adapters::symphonia_audio_files::SymphoniaAudioFiles;
 use splittarr::adapters::web;
 use splittarr::application::service::{MonitorService, ProcessingAdapters};
-use splittarr::bootstrap::settings::{Cli, Settings};
-use splittarr::cue_file::CueReader;
+use splittarr::application::split_cue_image::SplitCueImage;
+use splittarr::bootstrap::settings::{Cli, PregapSetting, Settings};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let settings = Settings::load(cli.config).context("load settings")?;
-    let cue_reader =
-        CueReader::new(&settings.cue.legacy_encodings).context("configure CUE legacy encodings")?;
+    let cue_reader = FilesystemCueReader::new(&settings.cue.legacy_encodings)
+        .context("configure CUE legacy encodings")?;
+    let split_settings = settings
+        .split_settings()
+        .with_context(|| format!("parse splitter.format {:?}", settings.splitter.format))?;
+    let pregap_label = match settings.splitter.pregap {
+        PregapSetting::Discard => "discard",
+        PregapSetting::Keep => "keep",
+    };
     let disc_release_lookup = Arc::new(GnudbDiscReleaseLookup::new(&settings.gnudb));
     let musicbrainz_lookup = Arc::new(FilesystemMusicBrainzDiscReleaseLookup::new(
         &settings.musicbrainz,
@@ -56,19 +64,18 @@ async fn main() -> Result<()> {
         gnudb_server: settings.gnudb.server.clone(),
         cue_strict: settings.cue.strict,
         cue_legacy_encodings: settings.cue.legacy_encodings.clone(),
-        shnsplit_path: settings.shnsplit.path.to_string_lossy().into_owned(),
-        shnsplit_overwrite: settings.shnsplit.overwrite,
-        shnsplit_format: settings.shnsplit.format.clone(),
+        splitter_overwrite: settings.splitter.overwrite,
+        splitter_format: settings.splitter.format.clone(),
+        splitter_pregap: pregap_label.to_owned(),
     };
     let cue_scanner = FilesystemCueScanner::new();
     let cue_input_inspector = FilesystemCueInputInspector::new(cue_reader.clone());
     let download_log = FilesystemDownloadLog::new(settings.logging.download_log_enabled);
-    let cue_splitter = ShnsplitCueSplitter::new(
+    let cue_splitter = SplitCueImage::new(
         cue_reader.clone(),
-        settings.cue.strict,
-        settings.shnsplit.path.clone(),
-        settings.shnsplit.overwrite,
-        settings.shnsplit.format.clone(),
+        SymphoniaAudioFiles::new(),
+        FilesystemCueInputInspector::new(cue_reader.clone()),
+        split_settings,
     );
     let track_cleanup = FilesystemTrackCleanup::new();
     let service = MonitorService::new(

@@ -3,18 +3,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
 use crate::application::ports::{
     CueInputInspector, CueInputSnapshot, CueMetadataHint, CueReferencedAudioInput, CueTrackHint,
 };
-use crate::cue_file::CueReader;
 
 #[derive(Debug, Clone)]
 pub struct FilesystemCueInputInspector {
-    cue_reader: CueReader,
+    cue_reader: FilesystemCueReader,
 }
 
 impl FilesystemCueInputInspector {
-    pub fn new(cue_reader: CueReader) -> Self {
+    pub fn new(cue_reader: FilesystemCueReader) -> Self {
         Self { cue_reader }
     }
 }
@@ -23,6 +23,14 @@ impl CueInputInspector for FilesystemCueInputInspector {
     async fn file_size(&self, path: &Path) -> Result<Option<i64>> {
         let path = path.to_path_buf();
         tokio::task::spawn_blocking(move || file_size(&path))
+            .await
+            .map_err(|err| anyhow!("blocking task failed to join: {err}"))
+    }
+
+    async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool> {
+        let first = first.to_path_buf();
+        let second = second.to_path_buf();
+        tokio::task::spawn_blocking(move || is_same_file(&first, &second))
             .await
             .map_err(|err| anyhow!("blocking task failed to join: {err}"))
     }
@@ -69,7 +77,10 @@ impl CueInputInspector for FilesystemCueInputInspector {
     }
 }
 
-fn snapshot_inputs_sync(cue_reader: &CueReader, cue_path: &Path) -> Result<CueInputSnapshot> {
+fn snapshot_inputs_sync(
+    cue_reader: &FilesystemCueReader,
+    cue_path: &Path,
+) -> Result<CueInputSnapshot> {
     let cue_size_bytes = file_size(cue_path);
     let cue = match cue_reader.read(cue_path, false) {
         Ok(cue) => cue,
@@ -98,7 +109,7 @@ fn snapshot_inputs_sync(cue_reader: &CueReader, cue_path: &Path) -> Result<CueIn
     })
 }
 
-fn cue_metadata_hint_sync(cue_reader: &CueReader, cue_path: &Path) -> CueMetadataHint {
+fn cue_metadata_hint_sync(cue_reader: &FilesystemCueReader, cue_path: &Path) -> CueMetadataHint {
     let cue = cue_reader.read(cue_path, false).ok();
     let Some(cue) = cue else {
         return CueMetadataHint::empty(cue_path);
@@ -136,7 +147,7 @@ fn cue_comment_value<'a>(comments: &'a [(String, String)], key: &str) -> Option<
 }
 
 fn cue_references_audio_file_sync(
-    cue_reader: &CueReader,
+    cue_reader: &FilesystemCueReader,
     cue_path: &Path,
     audio_path: &Path,
 ) -> bool {
@@ -159,7 +170,7 @@ fn cue_references_audio_file_sync(
 }
 
 fn filter_cue_files_for_audio_sync(
-    cue_reader: &CueReader,
+    cue_reader: &FilesystemCueReader,
     cue_files: Vec<PathBuf>,
     audio_path: &Path,
 ) -> Vec<PathBuf> {
@@ -177,6 +188,29 @@ fn existing_audio_input(path: PathBuf) -> Option<CueReferencedAudioInput> {
     })
 }
 
+// One file under two names (a case-insensitive file system, a hard link) shares its device and inode.
+fn is_same_file(first: &Path, second: &Path) -> bool {
+    let (Ok(first_metadata), Ok(second_metadata)) = (fs::metadata(first), fs::metadata(second))
+    else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        first_metadata.dev() == second_metadata.dev()
+            && first_metadata.ino() == second_metadata.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (first_metadata, second_metadata);
+        matches!(
+            (fs::canonicalize(first), fs::canonicalize(second)),
+            (Ok(first), Ok(second)) if first == second
+        )
+    }
+}
+
 fn file_size(path: &Path) -> Option<i64> {
     fs::metadata(path)
         .ok()
@@ -190,11 +224,11 @@ mod tests {
     use tempfile::tempdir;
 
     use super::FilesystemCueInputInspector;
+    use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
     use crate::application::ports::{CueInputInspector, CueReferencedAudioInput};
-    use crate::cue_file::CueReader;
 
     fn inspector() -> FilesystemCueInputInspector {
-        FilesystemCueInputInspector::new(CueReader::default())
+        FilesystemCueInputInspector::new(FilesystemCueReader::default())
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ use tempfile::{tempdir, TempDir};
 
 use splittarr::adapters::filesystem_cleanup::FilesystemTrackCleanup;
 use splittarr::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+use splittarr::adapters::filesystem_cue_reader::FilesystemCueReader;
 use splittarr::adapters::filesystem_cue_scanner::FilesystemCueScanner;
 use splittarr::adapters::filesystem_download_log::FilesystemDownloadLog;
 use splittarr::adapters::sqlite_download_store::SqliteDownloadStore;
@@ -19,10 +20,10 @@ use splittarr::application::ports::{
     QueueSource,
 };
 use splittarr::application::service::{MonitorService, ProcessingAdapters};
-use splittarr::cue_file::{CueReader, DEFAULT_LEGACY_ENCODING_LABELS};
+use splittarr::bootstrap::settings::DEFAULT_LEGACY_ENCODING_LABELS;
 use splittarr::domain::{
-    CueSheetStatus, DownloadLifecycleState, FailedImportCandidate, QueueSnapshot, SplitOutcome,
-    TrackCleanupStatus, TrackedDownload,
+    CueSheetStatus, DownloadLifecycleState, FailedImportCandidate, Pregap, QueueSnapshot,
+    SplitOutcome, TrackCleanupStatus, TrackedDownload,
 };
 
 use crate::common::audio::{write_file, Audio, AudioFormat};
@@ -129,8 +130,8 @@ impl Monitor {
             album_dir: self.album_dir.clone(),
             listed: Cell::new(true),
         };
-        let cue_reader =
-            CueReader::new(DEFAULT_LEGACY_ENCODING_LABELS).expect("the default labels are valid");
+        let cue_reader = FilesystemCueReader::new(DEFAULT_LEGACY_ENCODING_LABELS)
+            .expect("the default labels are valid");
         let service = MonitorService::new(
             &queue,
             self.store.clone(),
@@ -283,6 +284,30 @@ async fn a_cue_without_its_audio_is_skipped_and_the_download_awaits_import() {
 }
 
 #[tokio::test]
+async fn a_cue_without_tracks_beside_an_album_does_not_hold_back_its_import() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+    write_file(&monitor.path("notes.cue"), b"REM just a note\n");
+
+    monitor.run_cycles(&[true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(download.last_error, None);
+    let offered: Vec<usize> = monitor
+        .manual_imports
+        .requests
+        .borrow()
+        .iter()
+        .map(|request| request.generated_tracks.len())
+        .collect();
+    assert_eq!(offered, [3], "the three tracks of the album are offered");
+}
+
+#[tokio::test]
 async fn the_download_log_records_the_split() {
     let monitor = Monitor::new();
     album(&monitor, 0);
@@ -300,6 +325,38 @@ async fn the_download_log_records_the_split() {
     }
 }
 
+#[tokio::test]
+async fn an_album_with_kept_hidden_audio_is_split_with_track_00_and_handed_to_manual_import() {
+    let mut monitor = Monitor::new();
+    monitor.splitter.settings.pregap = Pregap::Keep;
+    album(&monitor, 33);
+    let tracks = [
+        monitor.path("Artist - Album - 00 - pregap.flac"),
+        monitor.path("Artist - Album - 01 - One.flac"),
+        monitor.path("Artist - Album - 02 - Two.flac"),
+        monitor.path("Artist - Album - 03 - Three.flac"),
+    ];
+
+    monitor.run_cycles(&[true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(download.last_error, None);
+    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Split);
+    assert_eq!(Monitor::track_paths(&download), tracks);
+    let offered: Vec<Vec<PathBuf>> = monitor
+        .manual_imports
+        .requests
+        .borrow()
+        .iter()
+        .map(|request| request.generated_tracks.clone())
+        .collect();
+    assert_eq!(offered, [tracks.to_vec()]);
+}
+
 mod pending {
     use std::path::PathBuf;
 
@@ -308,39 +365,7 @@ mod pending {
     use crate::common::audio::{Audio, AudioFormat};
     use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
 
-    use super::{album, Monitor};
-
-    #[tokio::test]
-    #[ignore = "pending: the in-process splitter writes the audio before track one's INDEX 01 as track 00"]
-    async fn an_album_with_hidden_audio_is_split_with_track_00_and_handed_to_manual_import() {
-        let monitor = Monitor::new();
-        album(&monitor, 33);
-        let tracks = [
-            monitor.path("Artist - Album - 00 - pregap.flac"),
-            monitor.path("Artist - Album - 01 - One.flac"),
-            monitor.path("Artist - Album - 02 - Two.flac"),
-            monitor.path("Artist - Album - 03 - Three.flac"),
-        ];
-
-        monitor.run_cycles(&[true]).await;
-
-        let download = monitor.download().await;
-        assert_eq!(
-            download.lifecycle_state,
-            DownloadLifecycleState::AwaitingImport
-        );
-        assert_eq!(download.last_error, None);
-        assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Split);
-        assert_eq!(Monitor::track_paths(&download), tracks);
-        let offered: Vec<Vec<PathBuf>> = monitor
-            .manual_imports
-            .requests
-            .borrow()
-            .iter()
-            .map(|request| request.generated_tracks.clone())
-            .collect();
-        assert_eq!(offered, [tracks.to_vec()]);
-    }
+    use super::Monitor;
 
     #[tokio::test]
     #[ignore = "pending: the in-process splitter cuts AIFF into AIFF"]

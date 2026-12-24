@@ -4,9 +4,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::domain::{
-    CueSheet, CueSheetStatus, DiscoveredCueSheets, DownloadLifecycleState, InputFileKind,
-    QueueSnapshot, RecordedTrack, SplitOutcome, TrackCleanupOutcome, TrackCleanupStatus,
-    TrackedDownload,
+    AudioEncoding, AudioFormat, CueSheet, CueSheetStatus, DiscoveredCueSheets,
+    DownloadLifecycleState, InputFileKind, ParsedCue, PlannedTrack, QueueSnapshot, RecordedTrack,
+    SplitOutcome, TrackCleanupOutcome, TrackCleanupStatus, TrackedDownload,
 };
 
 pub trait QueueSource {
@@ -127,6 +127,7 @@ pub struct CueReferencedAudioInput {
 
 pub trait CueInputInspector {
     async fn file_size(&self, path: &Path) -> Result<Option<i64>>;
+    async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool>;
     async fn snapshot_inputs(&self, cue_path: &Path) -> Result<CueInputSnapshot>;
     async fn cue_metadata_hint(&self, cue_path: &Path) -> Result<CueMetadataHint>;
     async fn cue_references_audio_file(&self, cue_path: &Path, audio_path: &Path) -> Result<bool>;
@@ -150,6 +151,35 @@ pub trait CueInputInspector {
 
 pub trait CueSplitter {
     async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueParsing {
+    Strict,
+    Lenient,
+}
+
+pub trait CueSheetReader {
+    async fn read_cue(&self, cue_path: &Path, parsing: CueParsing) -> Result<ParsedCue>;
+}
+
+/// `tracks` are in ascending sample order: the source is decoded once, front to back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCut {
+    pub source: PathBuf,
+    pub track_encoding: AudioEncoding,
+    pub tracks: Vec<PlannedTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackExtraction {
+    pub written: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
+pub trait AudioFiles {
+    async fn audio_format(&self, path: &Path) -> Result<AudioFormat>;
+    async fn extract_tracks(&self, cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

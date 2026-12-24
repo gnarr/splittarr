@@ -29,9 +29,9 @@ pub struct StatusConfig {
     pub gnudb_server: String,
     pub cue_strict: bool,
     pub cue_legacy_encodings: Vec<String>,
-    pub shnsplit_path: String,
-    pub shnsplit_overwrite: bool,
-    pub shnsplit_format: String,
+    pub splitter_overwrite: bool,
+    pub splitter_format: String,
+    pub splitter_pregap: String,
 }
 
 #[derive(Clone)]
@@ -295,11 +295,11 @@ fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
             }
         }
         section class="panel" {
-            h2 { "shnsplit" }
+            h2 { "Splitter" }
             div class="grid" {
                 div {
                     strong { "Overwrite" }
-                    (feature_badge(config.shnsplit_overwrite))
+                    (feature_badge(config.splitter_overwrite))
                 }
                 div {
                     strong { "Strict CUE mode" }
@@ -311,11 +311,11 @@ fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
                 }
                 div {
                     strong { "Output format" }
-                    code { (&config.shnsplit_format) }
+                    code { (&config.splitter_format) }
                 }
-                div class="wide" {
-                    strong { "Path" }
-                    span class="path" { (&config.shnsplit_path) }
+                div {
+                    strong { "Pregap" }
+                    code { (&config.splitter_pregap) }
                 }
             }
         }
@@ -797,9 +797,9 @@ mod tests {
             gnudb_server: "gnudb.gnudb.org".into(),
             cue_strict: false,
             cue_legacy_encodings: vec!["windows-1251".into(), "windows-1250".into()],
-            shnsplit_path: "shnsplit".into(),
-            shnsplit_overwrite: true,
-            shnsplit_format: "%p - %a - %n - %t".into(),
+            splitter_overwrite: true,
+            splitter_format: "%p - %a - %n - %t".into(),
+            splitter_pregap: "discard".into(),
         }
     }
 

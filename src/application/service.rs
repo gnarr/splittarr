@@ -220,6 +220,10 @@ mod tests {
                 .and_then(|metadata| i64::try_from(metadata.len()).ok()))
         }
 
+        async fn is_same_file(&self, first: &Path, second: &Path) -> anyhow::Result<bool> {
+            Ok(first == second)
+        }
+
         async fn snapshot_inputs(&self, cue_path: &Path) -> anyhow::Result<CueInputSnapshot> {
             Ok(CueInputSnapshot {
                 cue_size_bytes: fs::metadata(cue_path)

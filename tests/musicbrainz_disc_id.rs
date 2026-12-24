@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 use tempfile::tempdir;
 
+use splittarr::adapters::filesystem_cue_reader::FilesystemCueReader;
 use splittarr::adapters::musicbrainz_api::FilesystemMusicBrainzDiscReleaseLookup;
 use splittarr::application::ports::{
     MusicBrainzDiscLookupRequest, MusicBrainzDiscLookupResult, MusicBrainzDiscReleaseLookup,
 };
-use splittarr::bootstrap::settings::MusicBrainzSettings;
-use splittarr::cue_file::{CueReader, DEFAULT_LEGACY_ENCODING_LABELS};
+use splittarr::bootstrap::settings::{MusicBrainzSettings, DEFAULT_LEGACY_ENCODING_LABELS};
 
-use crate::common::audio::{write_file, Audio, AudioFormat, WavHeader};
+use crate::common::audio::{id3v2_tag, write_file, Audio, AudioFormat, WavHeader};
 use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
 
 /// Nothing listens on the discard port, so the lookup fails after reporting the TOC it would send.
@@ -27,7 +27,8 @@ async fn diagnostic(cue_paths: Vec<PathBuf>) -> String {
             trust_disc_lookup: false,
             add_missing_release_group_enabled: false,
         },
-        CueReader::new(DEFAULT_LEGACY_ENCODING_LABELS).expect("the default labels are valid"),
+        FilesystemCueReader::new(DEFAULT_LEGACY_ENCODING_LABELS)
+            .expect("the default labels are valid"),
     );
     match lookup
         .lookup_musicbrainz_disc_releases(MusicBrainzDiscLookupRequest { cue_paths })
@@ -78,6 +79,24 @@ fn three_tracks(file_name: &str) -> CueSheet {
 async fn a_cd_quality_flac_image_gives_its_toc_from_the_lead_in() {
     let dir = tempdir().expect("a temporary directory can be created");
     Audio::noise(AudioFormat::CD, 450, 1).write_flac(&dir.path().join("image.flac"));
+    three_tracks("image.flac").write(&dir.path().join("image.cue"));
+
+    let diagnostic = diagnostic(vec![dir.path().join("image.cue")]).await;
+
+    assert_lookup(
+        &diagnostic,
+        "1 3 600 150 317 451",
+        "XlaXm0E_xuyD4TaEXBetS0dLjPM-",
+    );
+}
+
+#[tokio::test]
+async fn a_flac_image_with_an_id3v2_tag_in_front_is_measured_like_a_plain_one() {
+    let dir = tempdir().expect("a temporary directory can be created");
+    let image = dir.path().join("image.flac");
+    Audio::noise(AudioFormat::CD, 450, 1).write_flac(&image);
+    let flac = std::fs::read(&image).expect("the image is readable");
+    write_file(&image, &[id3v2_tag(), flac].concat());
     three_tracks("image.flac").write(&dir.path().join("image.cue"));
 
     let diagnostic = diagnostic(vec![dir.path().join("image.cue")]).await;

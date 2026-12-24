@@ -2,7 +2,7 @@
 
 Splittarr is a small companion service for [Lidarr](https://lidarr.audio/) that handles albums delivered as a single audio file plus one or more CUE sheets.
 
-Lidarr usually expects individual track files. When a single-file album fails to import, Splittarr detects that failed queue item, finds the CUE file, splits the referenced audio into FLAC tracks with `shnsplit`, records the full processing history in SQLite, and removes only those generated files after Lidarr has imported them.
+Lidarr usually expects individual track files. When a single-file album fails to import, Splittarr detects that failed queue item, finds the CUE file, splits the referenced audio into FLAC tracks, records the full processing history in SQLite, and removes only those generated files after Lidarr has imported them.
 
 ## What it does
 
@@ -18,7 +18,7 @@ For each matching download, Splittarr:
 1. scans the download output directory recursively for `.cue` files
 2. parses each CUE file
 3. checks that the CUE file references an audio file in the same directory
-4. runs `shnsplit` in that directory
+4. cuts the referenced audio into FLAC tracks in that directory
 5. stores input snapshots, cue-sheet results, generated track paths, file sizes, and errors in a SQLite database
 6. serves a small built-in web UI showing tracked downloads, statuses, and detail pages
 7. waits for the download to disappear from Lidarr's queue
@@ -60,20 +60,9 @@ The UI includes:
 
 ## Requirements
 
-When running Splittarr directly on the host, these tools need to be installed and available on `PATH`:
+Splittarr decodes and encodes audio itself; no external audio tools are needed on the host or in the Docker image.
 
-* `shnsplit`
-* `flac` with `--force-legacy-wave-format` support: upstream 1.4.3 or newer, or Debian's `1.4.2+ds-2` (bookworm) or newer. Splittarr passes this option on every FLAC split, so an older flac fails them all.
-
-On Debian/Ubuntu-based systems, these are typically provided by:
-
-```bash
-sudo apt install shntool flac cuetools
-```
-
-Splitting anything other than 44.1 kHz 16-bit audio, such as 24-bit or 48 kHz FLAC, also needs shntool `3.0.10+git20130108` or newer (Debian trixie or later). Older shntool, including Debian bookworm's `3.0.10-1`, cuts such audio at the wrong positions.
-
-When running the Docker image, the required tools are already installed in the image.
+It reads FLAC and plain PCM WAV (format tag 1) and writes FLAC tracks at the source's sample rate, bit depth and channel count. Other inputs, including `WAVE_FORMAT_EXTENSIBLE` and floating-point WAV, fail with "unsupported audio format".
 
 ## Docker Compose
 
@@ -99,9 +88,9 @@ services:
       SPLITTARR_GNUDB__USER_EMAIL: ""
       SPLITTARR_CUE__STRICT: "false"
       SPLITTARR_CUE__LEGACY_ENCODINGS: "windows-1251,windows-1250"
-      SPLITTARR_SHNSPLIT__PATH: shnsplit
-      SPLITTARR_SHNSPLIT__OVERWRITE: "true"
-      SPLITTARR_SHNSPLIT__FORMAT: "%p - %a - %n - %t"
+      SPLITTARR_SPLITTER__OVERWRITE: "true"
+      SPLITTARR_SPLITTER__FORMAT: "%p - %a - %n - %t"
+      SPLITTARR_SPLITTER__PREGAP: discard
 
     volumes:
       - ./config:/config
@@ -165,10 +154,10 @@ manual_import_enabled = true
 strict = false
 legacy_encodings = ["windows-1251", "windows-1250"]
 
-[shnsplit]
-path = "shnsplit"
+[splitter]
 overwrite = true
 format = "%p - %a - %n - %t"
+pregap = "discard"
 ```
 
 Run with an explicit config file:
@@ -202,7 +191,8 @@ export SPLITTARR_MUSICBRAINZ__ADD_MISSING_RELEASE_GROUP_ENABLED=false
 export SPLITTARR_CUE__LEGACY_ENCODINGS=windows-1251,windows-1250
 export SPLITTARR_CHECK_FREQUENCY_SECONDS=60
 export SPLITTARR_SERVER__BIND_ADDRESS=127.0.0.1:9899
-export SPLITTARR_SHNSPLIT__FORMAT="%p - %a - %n - %t"
+export SPLITTARR_SPLITTER__FORMAT="%p - %a - %n - %t"
+export SPLITTARR_SPLITTER__PREGAP=discard
 
 splittarr
 ```
@@ -227,9 +217,11 @@ splittarr
 | `lidarr.manual_import_enabled` | `SPLITTARR_LIDARR__MANUAL_IMPORT_ENABLED` | `true` | Whether Splittarr should ask Lidarr to manually import generated tracks after splitting. |
 | `cue.strict`              | `SPLITTARR_CUE__STRICT`             | `false`                                | Whether CUE parsing should run in strict mode.             |
 | `cue.legacy_encodings`    | `SPLITTARR_CUE__LEGACY_ENCODINGS`   | `windows-1251, windows-1250`           | Comma-separated legacy encoding labels to try after UTF-8 fails. TOML uses an array of strings. |
-| `shnsplit.path`           | `SPLITTARR_SHNSPLIT__PATH`          | `shnsplit`                             | Path to the `shnsplit` executable.                         |
-| `shnsplit.overwrite`      | `SPLITTARR_SHNSPLIT__OVERWRITE`     | `true`                                 | Whether `shnsplit` should overwrite existing output files. |
-| `shnsplit.format`         | `SPLITTARR_SHNSPLIT__FORMAT`        | `%p - %a - %n - %t`                    | Output filename format passed to `shnsplit -t`.            |
+| `splitter.overwrite`      | `SPLITTARR_SPLITTER__OVERWRITE`     | `true`                                 | Whether a split overwrites track files that already exist. When `false`, a split whose tracks already exist is skipped. |
+| `splitter.format`         | `SPLITTARR_SPLITTER__FORMAT`        | `%p - %a - %n - %t`                    | Track file name format; see [Output filename format](#output-filename-format). |
+| `splitter.pregap`         | `SPLITTARR_SPLITTER__PREGAP`        | `discard`                              | `discard` or `keep`: what happens to audio before the first track's `INDEX 01`; see [Pregap](#pregap). |
+
+The `[splitter]` section replaces `[shnsplit]`. Splittarr refuses to start while a `[shnsplit]` section or a `SPLITTARR_SHNSPLIT__*` variable is set: rename `overwrite` and `format` to `[splitter]` / `SPLITTARR_SPLITTER__*`, and remove `path`.
 
 Splittarr always tries UTF-8 before `cue.legacy_encodings`. Legacy values may use labels recognized by `encoding_rs`, such as `windows-1252` or `shift_jis`; invalid labels stop Splittarr during startup. Legacy encodings are tried in the configured order, and the first one whose decoded CUE parses and whose `FILE` references all exist relative to the CUE directory is used. Non-ASCII file names usually match under only one encoding; when the file names are plain ASCII (for example `CDImage.flac`), every encoding matches and the first one wins, so list the encoding most of your library uses first. Set the TOML value to `[]`, or the environment variable to an empty string, to disable legacy fallbacks.
 
@@ -243,7 +235,7 @@ GnuDB lookup only uses 8-character CDDB/freeDB-style `REM DISCID` values from CU
 
 ## Output filename format
 
-Splittarr passes `shnsplit.format` directly to `shnsplit -t`.
+Splittarr builds each track's file name from `splitter.format`, which is checked at startup. An unknown placeholder stops Splittarr.
 
 The default is:
 
@@ -251,7 +243,7 @@ The default is:
 %p - %a - %n - %t
 ```
 
-Common placeholders include:
+The placeholders are:
 
 | Placeholder | Meaning      |
 | ----------- | ------------ |
@@ -259,6 +251,7 @@ Common placeholders include:
 | `%a`        | album        |
 | `%n`        | track number |
 | `%t`        | track title  |
+| `%%`        | a literal `%` |
 
 So the default format creates filenames like:
 
@@ -266,23 +259,35 @@ So the default format creates filenames like:
 Artist - Album - 01 - Track Title.flac
 ```
 
+A `/` in the name becomes `-`; `< > : " \ | ? *` and control characters become `_`. A split whose tracks would get the same file name fails.
+
+## Pregap
+
+Every track starts at its `INDEX 01`, so audio before a `FILE`'s first `INDEX 01` is never part of a track.
+
+In the CUE's first `FILE` with audio tracks that audio is the pregap, such as a hidden track, unless a data track comes first in that `FILE`. It is discarded by default. With `splitter.pregap = "keep"` it is written as track `00`, titled `pregap` (`Artist - Album - 00 - pregap.flac` with the default format), and offered to Lidarr and cleaned up like every other track. In every later `FILE` it is discarded under either setting.
+
 ## Overwrite behavior
 
-By default, Splittarr runs `shnsplit` with overwrite enabled.
+By default, Splittarr overwrites track files that already exist.
 
-That means generated files with the same names may be overwritten. This is usually what you want for repeated processing of the same failed download, but it is worth being aware of.
+That means generated files with the same names may be overwritten. This is usually what you want for repeated processing of the same failed download, but it is worth being aware of. With overwriting disabled, a split whose tracks already exist is skipped and writes nothing.
+
+While an album is being cut, its tracks are hidden files named `.splittarr-<position>.partial`; they get their final names once all of them are written. A failed split leaves its `.partial` files, which are recorded and cleaned up like generated tracks. A split interrupted while cutting leaves them too, and the next run replaces them.
+
+If Splittarr is stopped in the short moment between naming the tracks and recording them, the next run finds tracks that already exist. With overwriting disabled it then skips the album; delete those tracks and import the album manually, or enable overwriting before the next run.
 
 To disable overwriting:
 
 ```toml
-[shnsplit]
+[splitter]
 overwrite = false
 ```
 
 or:
 
 ```bash
-SPLITTARR_SHNSPLIT__OVERWRITE=false
+SPLITTARR_SPLITTER__OVERWRITE=false
 ```
 
 ## How cleanup works
@@ -362,8 +367,7 @@ SPLITTARR_LIDARR__URL: http://lidarr:8686
 
 Check that:
 
-* `shnsplit` is installed
-* `flac` is installed
+* the audio is FLAC or plain PCM WAV
 * the CUE file references an audio file in the same directory
 * the referenced audio filename matches exactly
 * Splittarr has write permission in the download directory
@@ -384,7 +388,7 @@ If the item remains in Lidarr's queue, Splittarr keeps the generated files in pl
 
 * Splittarr is designed for single-file albums with CUE sheets.
 * CUE files are searched recursively inside the failed download output path.
-* A CUE file is skipped if it does not reference an existing audio file in its own directory.
+* A CUE file is skipped if it names no audio track, or if none of the audio files it references exist in its own directory.
 * Generated files are FLAC files.
 * Splittarr runs continuously; it is not a one-shot CLI tool.
 * Splittarr only processes Lidarr queue items with `status = completed` and `trackedDownloadState = importFailed`.

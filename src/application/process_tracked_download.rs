@@ -452,13 +452,13 @@ mod tests {
 
     use super::process_tracked_download;
     use crate::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+    use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
     use crate::adapters::filesystem_cue_scanner::FilesystemCueScanner;
     use crate::application::ports::{
         CueInputInspector, CueInputSnapshot, CueMetadataHint, CueReferencedAudioInput, CueScanner,
         CueSplitter, DownloadLog, DownloadStore, ManualImportRequest, ManualImportResult,
         ManualImportTrigger,
     };
-    use crate::cue_file::CueReader;
     use crate::domain::{
         CueSheet, CueSheetStatus, DiscoveredCueSheets, GeneratedTrack, InputFileKind,
         RecordedTrack, SplitOutcome, SplitStatus, TrackCleanupStatus, TrackedDownload,
@@ -626,6 +626,10 @@ mod tests {
                 .and_then(|metadata| i64::try_from(metadata.len()).ok()))
         }
 
+        async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool> {
+            Ok(first == second)
+        }
+
         async fn snapshot_inputs(&self, cue_path: &Path) -> Result<CueInputSnapshot> {
             let cue_size_bytes = fs::metadata(cue_path)
                 .ok()
@@ -646,7 +650,7 @@ mod tests {
         }
 
         async fn cue_metadata_hint(&self, cue_path: &Path) -> Result<CueMetadataHint> {
-            FilesystemCueInputInspector::new(CueReader::default())
+            FilesystemCueInputInspector::new(FilesystemCueReader::default())
                 .cue_metadata_hint(cue_path)
                 .await
         }
@@ -810,7 +814,7 @@ mod tests {
 
         let store = FakeStore::default();
         let scanner = FilesystemCueScanner::new();
-        let inspector = FilesystemCueInputInspector::new(CueReader::default());
+        let inspector = FilesystemCueInputInspector::new(FilesystemCueReader::default());
         let splitter = FakeSplitter {
             calls: Mutex::new(Vec::new()),
         };

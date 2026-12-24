@@ -251,6 +251,92 @@ pub(crate) fn uncompressed(path: &Path) -> io::Result<Uncompressed> {
     }
 }
 
+/// An ID3v2.4 tag, long enough that its size spans more than one 7-bit byte.
+pub(crate) fn id3v2_tag() -> Vec<u8> {
+    let body = [0_u8; 300];
+    let mut tag = b"ID3\x04\x00\x00".to_vec();
+    tag.extend_from_slice(&[0, 0, (body.len() >> 7) as u8, (body.len() & 0x7f) as u8]);
+    tag.extend_from_slice(&body);
+    tag
+}
+
+pub(crate) fn id3v2_tag_with_footer() -> Vec<u8> {
+    const HAS_FOOTER: u8 = 0x10;
+    let mut tag = id3v2_tag();
+    tag[5] = HAS_FOOTER;
+    let mut footer = tag[..10].to_vec();
+    footer[..3].copy_from_slice(b"3DI");
+    tag.extend_from_slice(&footer);
+    tag
+}
+
+pub(crate) fn id3v1_tag() -> Vec<u8> {
+    let mut tag = b"TAGTitle".to_vec();
+    tag.resize(128, 0);
+    tag
+}
+
+const APEV2_ITEM: &[u8] = b"\x05\0\0\0\0\0\0\0Title\0Album";
+
+fn apev2_marker(flags: u32) -> Vec<u8> {
+    let mut bytes = b"APETAGEX".to_vec();
+    bytes.extend_from_slice(&2_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&((APEV2_ITEM.len() + 32) as u32).to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&[0; 8]);
+    bytes
+}
+
+/// An APEv2 tag with a header, one item and a footer.
+pub(crate) fn apev2_tag() -> Vec<u8> {
+    const HAS_HEADER: u32 = 1 << 31;
+    const IS_HEADER: u32 = 1 << 29;
+    let header = apev2_marker(HAS_HEADER | IS_HEADER);
+    [header.as_slice(), APEV2_ITEM, &apev2_marker(HAS_HEADER)].concat()
+}
+
+pub(crate) fn apev2_tag_without_header() -> Vec<u8> {
+    [APEV2_ITEM, &apev2_marker(0)].concat()
+}
+
+/// `flac` with its STREAMINFO block relabelled as padding.
+pub(crate) fn without_stream_info(mut flac: Vec<u8>) -> Vec<u8> {
+    const PADDING: u8 = 1;
+    flac[4] |= PADDING;
+    flac
+}
+
+/// `flac` with the CUESHEET block `flac --cuesheet` writes for an image that is not CD-aligned.
+pub(crate) fn with_non_cd_cuesheet(flac: &[u8]) -> Vec<u8> {
+    const STREAMINFO_END: usize = 4 + 4 + 34;
+    const LAST_BLOCK: u8 = 0x80;
+    const CUESHEET: u8 = 5;
+    let cue_track = |offset: u64, number: u8, indices: u8| {
+        let mut track = offset.to_be_bytes().to_vec();
+        track.push(number);
+        track.extend_from_slice(&[0; 12 + 14]);
+        track.push(indices);
+        track.extend(std::iter::repeat_n(0, usize::from(indices) * 12));
+        track
+    };
+    let mut block = vec![0; 128];
+    block.extend_from_slice(&88_200_u64.to_be_bytes());
+    block.extend_from_slice(&[0; 1 + 258]);
+    block.push(2);
+    block.extend(cue_track(0, 1, 1));
+    block.extend(cue_track(264_700, 255, 0));
+
+    let mut bytes = flac[..STREAMINFO_END].to_vec();
+    let last = bytes[4] & LAST_BLOCK;
+    bytes[4] &= !LAST_BLOCK;
+    bytes.push(CUESHEET | last);
+    bytes.extend_from_slice(&(block.len() as u32).to_be_bytes()[1..]);
+    bytes.extend_from_slice(&block);
+    bytes.extend_from_slice(&flac[STREAMINFO_END..]);
+    bytes
+}
+
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) {
     File::create(path)
         .and_then(|mut file| file.write_all(bytes))
