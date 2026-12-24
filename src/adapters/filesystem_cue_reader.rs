@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
-use rcue::cue::{Cue, Track};
+use rcue::cue::{Cue, CueFile, Track};
 use rcue::parser::parse;
 
 use crate::application::ports::{CueParsing, CueSheetReader};
@@ -158,21 +158,17 @@ struct DecodedCue {
 }
 
 fn parsed_cue(cue: Cue) -> ParsedCue {
-    let mut files: Vec<ParsedCueFile> = Vec::with_capacity(cue.files.len());
-    for file in cue.files {
-        let tracks = file.tracks.into_iter().map(parsed_track);
-        match files.iter_mut().find(|known| known.name == file.file) {
-            Some(known) => known.tracks.extend(tracks),
-            None => files.push(ParsedCueFile {
-                name: file.file,
-                tracks: tracks.collect(),
-            }),
-        }
-    }
     ParsedCue {
         title: cue.title,
         performer: cue.performer,
-        files,
+        files: cue
+            .files
+            .into_iter()
+            .map(|file| ParsedCueFile {
+                name: file.file,
+                tracks: file.tracks.into_iter().map(parsed_track).collect(),
+            })
+            .collect(),
     }
 }
 
@@ -196,7 +192,23 @@ fn parse_decoded_cue(
     strict: bool,
 ) -> std::result::Result<Cue, rcue::errors::CueError> {
     let mut reader = Cursor::new(decoded.as_bytes());
-    parse(&mut reader, strict)
+    let mut cue = parse(&mut reader, strict)?;
+    cue.files = merge_repeated_files(cue.files);
+    Ok(cue)
+}
+
+fn merge_repeated_files(mentions: Vec<CueFile>) -> Vec<CueFile> {
+    let mut files: Vec<CueFile> = Vec::with_capacity(mentions.len());
+    for mention in mentions {
+        match files.iter_mut().find(|known| known.file == mention.file) {
+            Some(known) => {
+                known.tracks.extend(mention.tracks);
+                known.comments.extend(mention.comments);
+            }
+            None => files.push(mention),
+        }
+    }
+    files
 }
 
 fn missing_referenced_files(cue: &Cue, cue_dir: &Path) -> Vec<String> {

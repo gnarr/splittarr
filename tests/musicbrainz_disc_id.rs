@@ -168,6 +168,26 @@ async fn a_multi_file_image_offsets_each_file_by_the_ones_before_it() {
 }
 
 #[tokio::test]
+async fn an_image_named_by_a_file_line_per_track_is_measured_once() {
+    let dir = tempdir().expect("a temporary directory can be created");
+    Audio::noise(AudioFormat::CD, 450, 11).write_flac(&dir.path().join("image.flac"));
+    CueSheet::album(vec![
+        CueFile::wave("image.flac", vec![CueTrack::audio("One", 0)]),
+        CueFile::wave("image.flac", vec![CueTrack::audio("Two", 167)]),
+        CueFile::wave("image.flac", vec![CueTrack::audio("Three", 301)]),
+    ])
+    .write(&dir.path().join("image.cue"));
+
+    let diagnostic = diagnostic(vec![dir.path().join("image.cue")]).await;
+
+    assert_lookup(
+        &diagnostic,
+        "1 3 600 150 317 451",
+        "XlaXm0E_xuyD4TaEXBetS0dLjPM-",
+    );
+}
+
+#[tokio::test]
 async fn the_cue_sheets_of_a_multi_disc_download_form_one_toc() {
     let dir = tempdir().expect("a temporary directory can be created");
     Audio::noise(AudioFormat::CD, 300, 6).write_flac(&dir.path().join("disc 1.flac"));
