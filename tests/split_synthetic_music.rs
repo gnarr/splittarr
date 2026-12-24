@@ -1127,7 +1127,11 @@ async fn keeping_existing_tracks_skips_a_repeated_split() {
         .await
         .expect("the second split runs");
 
-    assert_eq!(outcome.status, SplitStatus::Skipped, "outcome {outcome:?}");
+    assert_eq!(
+        outcome.status,
+        SplitStatus::TracksExist,
+        "outcome {outcome:?}"
+    );
     assert!(outcome.tracks.is_empty(), "outcome {outcome:?}");
     assert!(
         files(album.dir()) == before,
@@ -1154,7 +1158,11 @@ async fn keeping_existing_tracks_skips_a_split_when_one_track_exists() {
     .await
     .expect("the split runs");
 
-    assert_eq!(outcome.status, SplitStatus::Skipped, "outcome {outcome:?}");
+    assert_eq!(
+        outcome.status,
+        SplitStatus::TracksExist,
+        "outcome {outcome:?}"
+    );
     assert!(outcome.tracks.is_empty(), "outcome {outcome:?}");
     assert!(
         files(album.dir()) == before,

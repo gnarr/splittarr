@@ -119,10 +119,14 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
                 }
             }
             if !existing.is_empty() {
-                return Ok(skipped(format!(
-                    "track file(s) already exist and overwriting is off: {}",
-                    existing.join(", ")
-                )));
+                return Ok(SplitOutcome {
+                    status: SplitStatus::TracksExist,
+                    tracks: Vec::new(),
+                    message: Some(format!(
+                        "track file(s) already exist and overwriting is off: {}",
+                        existing.join(", ")
+                    )),
+                });
             }
         }
 
@@ -349,7 +353,7 @@ mod tests {
 
         let outcome = split(dir.path(), two_tracks(), &audio_files, ExistingTracks::Keep).await;
 
-        assert_eq!(outcome.status, SplitStatus::Skipped, "{outcome:?}");
+        assert_eq!(outcome.status, SplitStatus::TracksExist, "{outcome:?}");
         assert!(outcome.tracks.is_empty());
         assert!(audio_files.extractions.borrow().is_empty());
     }

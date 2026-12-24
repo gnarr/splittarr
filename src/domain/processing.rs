@@ -29,5 +29,6 @@ pub struct SplitOutcome {
 pub enum SplitStatus {
     Split,
     Skipped,
+    TracksExist,
     Failed,
 }

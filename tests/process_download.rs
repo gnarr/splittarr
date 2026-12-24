@@ -20,6 +20,7 @@ use splittarr::application::ports::{
     QueueSource,
 };
 use splittarr::application::service::{MonitorService, ProcessingAdapters};
+use splittarr::application::split_cue_image::ExistingTracks;
 use splittarr::bootstrap::settings::DEFAULT_LEGACY_ENCODING_LABELS;
 use splittarr::domain::{
     CueSheetStatus, DownloadLifecycleState, FailedImportCandidate, Pregap, QueueSnapshot,
@@ -279,8 +280,40 @@ async fn a_cue_without_its_audio_is_skipped_and_the_download_awaits_import() {
         DownloadLifecycleState::AwaitingImport
     );
     assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Skipped);
+    assert_eq!(download.last_error, None);
     assert!(Monitor::track_paths(&download).is_empty());
     assert!(monitor.manual_imports.requests.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() {
+    let mut monitor = Monitor::new();
+    monitor.splitter.settings.existing_tracks = ExistingTracks::Keep;
+    album(&monitor, 0);
+    let existing = monitor.path("Artist - Album - 02 - Two.flac");
+    write_file(&existing, b"kept");
+
+    monitor.run_cycles(&[true]).await;
+
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Skipped);
+    assert_eq!(
+        download.last_error,
+        Some(format!(
+            "{}: track file(s) already exist and overwriting is off: {}",
+            monitor.path("Album.cue").display(),
+            existing.display()
+        ))
+    );
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+    assert_eq!(
+        std::fs::read(&existing).expect("the existing track is readable"),
+        b"kept"
+    );
 }
 
 #[tokio::test]

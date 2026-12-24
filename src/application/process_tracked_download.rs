@@ -102,7 +102,7 @@ where
 
     let mut all_cues_complete = true;
     let mut failures = Vec::new();
-    let mut rejected_splits = Vec::new();
+    let mut split_warnings = Vec::new();
     let mut generated_tracks = Vec::new();
     let mut cue_hints = Vec::new();
 
@@ -148,7 +148,7 @@ where
                     cue_sheet.tracks.len()
                 ),
             );
-            rejected_splits.push(format!(
+            split_warnings.push(format!(
                 "{}: {}",
                 cue_path.display(),
                 cue_sheet.message.as_deref().unwrap_or("split rejected")
@@ -177,7 +177,7 @@ where
                         all_cues_complete = false;
                         failures.push(entry);
                     } else {
-                        rejected_splits.push(entry);
+                        split_warnings.push(entry);
                     }
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                 }
@@ -199,6 +199,15 @@ where
                     }
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                     generated_tracks.extend(tracks);
+                }
+                SplitStatus::TracksExist => {
+                    let message = result
+                        .message
+                        .as_deref()
+                        .unwrap_or("track files already exist");
+                    append_log_line(&mut log, format!("Split skipped: {message}"));
+                    split_warnings.push(format!("{}: {message}", cue_path.display()));
+                    store_split_result(store, inspector, &cue_sheet, result).await?;
                 }
             },
             Err(err) => {
@@ -229,9 +238,9 @@ where
             .await?;
         append_log_line(&mut log, "");
         append_log_line(&mut log, "Final processing state: awaiting_import");
-        if !rejected_splits.is_empty() {
-            let message = rejected_splits.join("; ");
-            append_log_line(&mut log, format!("Rejected splits: {message}"));
+        if !split_warnings.is_empty() {
+            let message = split_warnings.join("; ");
+            append_log_line(&mut log, format!("Split warnings: {message}"));
             store
                 .record_download_warning(&download.download_id, &message)
                 .await?;
@@ -378,7 +387,7 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
 ) -> Result<()> {
     let status = match result.status {
         SplitStatus::Split => CueSheetStatus::Split,
-        SplitStatus::Skipped => CueSheetStatus::Skipped,
+        SplitStatus::Skipped | SplitStatus::TracksExist => CueSheetStatus::Skipped,
         SplitStatus::Failed => CueSheetStatus::Failed,
     };
     let mut tracks = Vec::with_capacity(result.tracks.len());
