@@ -106,6 +106,7 @@ mod tests {
             message: None,
             updated_at: String::new(),
             tracks: vec![crate::domain::GeneratedTrack {
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: download_id.to_owned(),

@@ -115,6 +115,7 @@ pub enum Pregap {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitPlan {
+    pub has_pregap: bool,
     pub files: Vec<PlannedFile>,
 }
 
@@ -184,6 +185,7 @@ pub fn plan_split(
 
     let mut formats = formats.iter();
     let mut names = PlannedNames::default();
+    let mut has_pregap = false;
     let mut first_audio_file = true;
     let mut files = Vec::with_capacity(cue.files.len());
     for file in cue.files.iter().filter(|file| file.has_audio_tracks()) {
@@ -197,6 +199,7 @@ pub fn plan_split(
                 continue;
             }
             if position == 0 && first_audio_file && pregap == Pregap::Keep && starts[0] > 0 {
+                has_pregap = true;
                 tracks.push(PlannedTrack {
                     file_name: names.claim(cue, file, &pregap_track(), naming)?,
                     samples: 0..starts[0],
@@ -220,7 +223,7 @@ pub fn plan_split(
         });
     }
 
-    Ok(SplitPlan { files })
+    Ok(SplitPlan { files, has_pregap })
 }
 
 fn pregap_track() -> ParsedCueTrack {

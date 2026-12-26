@@ -120,6 +120,7 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
             }
             if !existing.is_empty() {
                 return Ok(SplitOutcome {
+                    pregap: None,
                     status: SplitStatus::TracksExist,
                     tracks: Vec::new(),
                     message: Some(format!(
@@ -143,6 +144,7 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
         Ok(match extraction.error {
             Some(error) => failed(extraction.written, error),
             None => SplitOutcome {
+                pregap: plan.has_pregap.then(|| targets[0].clone()),
                 status: SplitStatus::Split,
                 tracks: extraction.written,
                 message: None,
@@ -153,6 +155,7 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
 
 fn skipped(message: String) -> SplitOutcome {
     SplitOutcome {
+        pregap: None,
         status: SplitStatus::Skipped,
         tracks: Vec::new(),
         message: Some(message),
@@ -161,6 +164,7 @@ fn skipped(message: String) -> SplitOutcome {
 
 fn failed(tracks: Vec<PathBuf>, message: String) -> SplitOutcome {
     SplitOutcome {
+        pregap: None,
         status: SplitStatus::Failed,
         tracks,
         message: Some(message),
@@ -312,6 +316,7 @@ mod tests {
         assert_eq!(
             outcome,
             SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Split,
                 tracks: vec![
                     dir.path().join("01 - One.flac"),
@@ -414,6 +419,7 @@ mod tests {
         assert_eq!(
             outcome,
             SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Failed,
                 tracks: vec![dir.path().join("01 - One.flac")],
                 message: Some("disk is full".into()),

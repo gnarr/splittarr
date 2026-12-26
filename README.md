@@ -265,7 +265,7 @@ A `/` in the name becomes `-`; `< > : " \ | ? *` and control characters become `
 
 Every track starts at its `INDEX 01`, so audio before a `FILE`'s first `INDEX 01` is never part of a track.
 
-In the CUE's first `FILE` with audio tracks that audio is the pregap, such as a hidden track, unless a data track comes first in that `FILE`. It is discarded by default. With `splitter.pregap = "keep"` it is written as track `00`, titled `pregap` (`Artist - Album - 00 - pregap.flac` with the default format), and offered to Lidarr and cleaned up like every other track. In every later `FILE` it is discarded under either setting.
+In the CUE's first `FILE` with audio tracks that audio is the pregap, such as a hidden track, unless a data track comes first in that `FILE`. It is discarded by default. With `splitter.pregap = "keep"` it is written as track `00`, titled `pregap` (`Artist - Album - 00 - pregap.flac` with the default format), and offered to Lidarr. If the full set cannot be matched, Splittarr retries manual import without track 00. Normal cleanup still applies to track 00. In every later `FILE` it is discarded under either setting.
 
 ## Overwrite behavior
 

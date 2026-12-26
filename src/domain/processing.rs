@@ -22,6 +22,7 @@ pub struct QueueSnapshot {
 pub struct SplitOutcome {
     pub status: SplitStatus,
     pub tracks: Vec<PathBuf>,
+    pub pregap: Option<PathBuf>,
     pub message: Option<String>,
 }
 

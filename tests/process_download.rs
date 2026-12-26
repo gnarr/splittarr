@@ -421,6 +421,14 @@ async fn an_album_with_kept_hidden_audio_is_split_with_track_00_and_handed_to_ma
         .iter()
         .map(|request| request.generated_tracks.clone())
         .collect();
+    assert!(download.cue_sheets[0].tracks[0].is_pregap);
+    assert!(download.cue_sheets[0].tracks[1..]
+        .iter()
+        .all(|track| !track.is_pregap));
+    assert_eq!(
+        monitor.manual_imports.requests.borrow()[0].pregaps,
+        [tracks[0].clone()]
+    );
     assert_eq!(offered, [tracks.to_vec()]);
 }
 

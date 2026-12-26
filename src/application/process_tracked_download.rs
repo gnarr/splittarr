@@ -104,6 +104,7 @@ where
     let mut failures = Vec::new();
     let mut split_warnings = Vec::new();
     let mut generated_tracks = Vec::new();
+    let mut pregaps = Vec::new();
     let mut cue_hints = Vec::new();
 
     for cue_path in scan.cue_files {
@@ -132,12 +133,13 @@ where
                     cue_sheet.tracks.len()
                 ),
             );
-            generated_tracks.extend(
-                cue_sheet
-                    .tracks
-                    .iter()
-                    .map(|track| PathBuf::from(&track.path)),
-            );
+            for track in &cue_sheet.tracks {
+                let path = PathBuf::from(&track.path);
+                if track.is_pregap {
+                    pregaps.push(path.clone());
+                }
+                generated_tracks.push(path);
+            }
             continue;
         }
         if cue_sheet.status == CueSheetStatus::TracksExist {
@@ -191,6 +193,7 @@ where
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                 }
                 SplitStatus::Split | SplitStatus::Skipped => {
+                    pregaps.extend(result.pregap.clone());
                     let tracks = result.tracks.clone();
                     append_log_line(
                         &mut log,
@@ -262,6 +265,7 @@ where
             let request = ManualImportRequest {
                 download: download.clone(),
                 generated_tracks,
+                pregaps,
                 cue_hints,
             };
             match manual_import.trigger_manual_import(request).await {
@@ -403,6 +407,7 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     let mut tracks = Vec::with_capacity(result.tracks.len());
     for path in &result.tracks {
         tracks.push(RecordedTrack {
+            is_pregap: result.pregap.as_ref() == Some(path),
             path: path.to_string_lossy().to_string(),
             size_bytes: inspector.file_size(path).await?,
         });
@@ -695,6 +700,7 @@ mod tests {
         async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Split,
                 tracks: vec![cue_path.with_file_name("01 - Track.flac")],
                 message: None,
@@ -711,6 +717,7 @@ mod tests {
         async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Failed,
                 tracks: self.written.clone(),
                 message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
@@ -1023,6 +1030,7 @@ mod tests {
             message: None,
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "download-1".into(),
@@ -1167,6 +1175,7 @@ mod tests {
             message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "download-1".into(),

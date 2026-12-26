@@ -186,6 +186,7 @@ pub trait AudioFiles {
 pub struct ManualImportRequest {
     pub download: TrackedDownload,
     pub generated_tracks: Vec<PathBuf>,
+    pub pregaps: Vec<PathBuf>,
     pub cue_hints: Vec<CueMetadataHint>,
 }
 

@@ -91,6 +91,7 @@ mod tests {
             tracks: Vec::new(),
         };
         let track = GeneratedTrack {
+            is_pregap: false,
             id: "track-1".into(),
             cue_sheet_id: "cue-1".into(),
             download_id: "download-1".into(),
@@ -128,6 +129,7 @@ mod tests {
             input_files: Vec::new(),
             cue_sheets: vec![CueSheet {
                 tracks: vec![GeneratedTrack {
+                    is_pregap: false,
                     id: "track-1".into(),
                     cue_sheet_id: "cue-1".into(),
                     download_id: "download-1".into(),

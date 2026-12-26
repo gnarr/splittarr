@@ -845,6 +845,7 @@ mod tests {
             message: None,
             updated_at: "2026-06-12 12:00:00".into(),
             tracks: vec![GeneratedTrack {
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "abc".into(),

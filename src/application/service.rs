@@ -257,6 +257,7 @@ mod tests {
         async fn split_cue(&self, _cue_path: &Path) -> anyhow::Result<SplitOutcome> {
             fs::write(&self.output_track, b"track").unwrap();
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Split,
                 tracks: vec![self.output_track.clone()],
                 message: None,
@@ -415,6 +416,7 @@ FILE "album.flac" WAVE
                 fs::write(track, b"track").unwrap();
             }
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Failed,
                 tracks: self.written.clone(),
                 message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
