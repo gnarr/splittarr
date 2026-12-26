@@ -1205,6 +1205,17 @@ fn migrate(conn: &mut Connection) -> Result<()> {
          ON tracks(download_id, path)",
         [],
     )?;
+    // Older splitters treated a failure with only temporary files as awaiting import.
+    tx.execute(
+        "UPDATE downloads SET lifecycle_state = 'failed'
+         WHERE lifecycle_state = 'awaiting_import' AND download_id IN (
+             SELECT c.download_id FROM cue_files c JOIN tracks t ON t.cue_file_id = c.id
+             WHERE c.status = 'failed'
+             GROUP BY c.id
+             HAVING COUNT(*) = SUM(t.path GLOB '*.partial')
+         )",
+        [],
+    )?;
     tx.pragma_update(None, "user_version", 2)?;
     tx.commit()?;
     Ok(())

@@ -239,6 +239,60 @@ async fn a_split_album_is_handed_to_manual_import_and_cleaned_up_once_it_leaves_
 }
 
 #[tokio::test]
+async fn partial_files_allow_retry_and_are_only_used_for_cleanup() {
+    let mut monitor = Monitor::new();
+    album(&monitor, 0);
+    let image = monitor.path("Album.flac");
+    let whole = std::fs::read(&image).unwrap();
+    std::fs::write(&image, &whole[..whole.len() * 2 / 3]).unwrap();
+
+    monitor.run_cycles(&[true]).await;
+    let failed = monitor.download().await;
+    assert_eq!(failed.lifecycle_state, DownloadLifecycleState::Failed);
+    let partials = Monitor::track_paths(&failed);
+    assert!(!partials.is_empty());
+    assert!(partials
+        .iter()
+        .all(|path| path.extension().unwrap() == "partial"));
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    // Simulate a download left awaiting import by the previous splitter.
+    monitor
+        .store
+        .mark_download_awaiting_import(DOWNLOAD_ID)
+        .await
+        .unwrap();
+    monitor.store = SqliteDownloadStore::open(monitor._root.path().join("data")).unwrap();
+    std::fs::write(&image, whole).unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert_eq!(monitor.splitter.runs.get(), 2);
+    assert_eq!(
+        monitor.download().await.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+
+    // Resume after recording the successful split but before triggering import.
+    monitor
+        .store
+        .mark_download_processing(DOWNLOAD_ID)
+        .await
+        .unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert_eq!(monitor.splitter.runs.get(), 2);
+    monitor.run_cycles(&[false]).await;
+    let imports = monitor.manual_imports.requests.borrow();
+    assert_eq!(imports.len(), 2);
+    for request in imports.iter() {
+        assert_eq!(request.generated_tracks.len(), 3);
+        assert!(request
+            .generated_tracks
+            .iter()
+            .all(|path| path.extension().unwrap() == "flac"));
+    }
+    assert!(partials.iter().all(|path| !path.exists()));
+}
+
+#[tokio::test]
 async fn a_corrupt_image_fails_the_download_and_is_retried() {
     let monitor = Monitor::new();
     let mut image = b"fLaC".to_vec();

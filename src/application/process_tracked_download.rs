@@ -43,6 +43,12 @@ pub async fn register_failed_imports<S: DownloadStore>(
     Ok(())
 }
 
+// Partial files are recorded for cleanup but were never published for import.
+fn is_published(path: &Path) -> bool {
+    path.extension()
+        .is_none_or(|extension| extension != "partial")
+}
+
 pub async fn process_tracked_download<S, C, I, P, M, L>(
     store: &S,
     scanner: &C,
@@ -135,6 +141,9 @@ where
             );
             for track in &cue_sheet.tracks {
                 let path = PathBuf::from(&track.path);
+                if !is_published(&path) {
+                    continue;
+                }
                 if track.is_pregap {
                     pregaps.push(path.clone());
                 }
@@ -151,7 +160,11 @@ where
             split_warnings.push(format!("{}: {message}", cue_path.display()));
             continue;
         }
-        if !cue_sheet.tracks.is_empty() {
+        if cue_sheet
+            .tracks
+            .iter()
+            .any(|track| is_published(Path::new(&track.path)))
+        {
             append_log_line(
                 &mut log,
                 format!(
@@ -184,7 +197,7 @@ where
                         append_log_line(&mut log, format!("  written: {}", track.display()));
                     }
                     let entry = format!("{}: {message}", cue_path.display());
-                    if result.tracks.is_empty() {
+                    if !result.tracks.iter().any(|path| is_published(path)) {
                         all_cues_complete = false;
                         failures.push(entry);
                     } else {
