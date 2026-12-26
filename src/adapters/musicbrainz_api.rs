@@ -266,7 +266,11 @@ fn build_musicbrainz_toc(
                     ));
                     continue;
                 };
-                track_offsets.push(current_file_start + index_offset + CD_LEAD_IN_FRAMES);
+                let offset = current_file_start
+                    .checked_add(index_offset)
+                    .and_then(|offset| offset.checked_add(CD_LEAD_IN_FRAMES))
+                    .ok_or_else(|| anyhow!("track {} INDEX 01 exceeds the TOC range", track.no))?;
+                track_offsets.push(offset);
             }
 
             current_file_start += audio.cd_frames;
@@ -604,6 +608,24 @@ mod tests {
         assert_eq!(toc.disc_id, musicbrainz_disc_id(1, 2, 450, &[150, 300]));
         assert!(toc.diagnostic.contains("samples=176400"));
         assert!(toc.diagnostic.contains("track offsets: [150, 300]"));
+    }
+
+    #[test]
+    fn oversized_index_is_rejected_before_building_a_disc_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_wav(&tmp.path().join("one.wav"), 44_100);
+        let cue = tmp.path().join("album.cue");
+        fs::write(
+            &cue,
+            r#"FILE "one.wav" WAVE
+  TRACK 01 AUDIO
+    INDEX 01 4099276460824344:49:00
+"#,
+        )
+        .unwrap();
+
+        let err = build_musicbrainz_toc(&cue_reader(), &[cue]).unwrap_err();
+        assert!(err.to_string().contains("INDEX 01 exceeds"));
     }
 
     #[test]

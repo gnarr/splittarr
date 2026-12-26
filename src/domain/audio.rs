@@ -35,11 +35,9 @@ impl CdFrames {
 
     /// Rounds to the nearest frame, so a time that lost a fraction of a nanosecond keeps its frame.
     pub fn from_duration(duration: Duration) -> Self {
-        let nanos = u64::from(duration.subsec_nanos());
-        Self(
-            duration.as_secs() * Self::PER_SECOND
-                + (nanos * Self::PER_SECOND + 500_000_000) / 1_000_000_000,
-        )
+        let frames =
+            (duration.as_nanos() * u128::from(Self::PER_SECOND) + 500_000_000) / 1_000_000_000;
+        Self(u64::try_from(frames).unwrap_or(u64::MAX))
     }
 
     pub fn to_samples(self, sample_rate: u32) -> u64 {
@@ -110,6 +108,9 @@ mod tests {
 
     #[test]
     fn saturates_instead_of_wrapping_on_an_absurd_index() {
-        assert_eq!(CdFrames(u64::MAX).to_samples(192_000), u64::MAX);
+        let index = CdFrames::from_duration(Duration::from_secs(4_099_276_460_824_344 * 60 + 49));
+        assert_eq!(index, CdFrames(u64::MAX));
+        assert_eq!(index.to_samples(44_100), u64::MAX);
+        assert_eq!(CdFrames::from_duration(Duration::MAX), index);
     }
 }
