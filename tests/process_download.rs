@@ -409,7 +409,7 @@ async fn a_cue_without_its_audio_is_skipped_and_the_download_awaits_import() {
 }
 
 #[tokio::test]
-async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() {
+async fn removing_a_conflict_allows_import_after_restart() {
     let mut monitor = Monitor::new();
     monitor.splitter.settings.existing_tracks = ExistingTracks::Keep;
     album(&monitor, 0);
@@ -419,10 +419,7 @@ async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() 
     monitor.run_cycles(&[true]).await;
 
     let download = monitor.download().await;
-    assert_eq!(
-        download.lifecycle_state,
-        DownloadLifecycleState::AwaitingImport
-    );
+    assert_eq!(download.lifecycle_state, DownloadLifecycleState::Failed);
     assert_eq!(download.cue_sheets[0].status, CueSheetStatus::TracksExist);
     assert_eq!(
         download.last_error,
@@ -437,6 +434,23 @@ async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() 
         std::fs::read(&existing).expect("the existing track is readable"),
         b"kept"
     );
+
+    // Recover downloads parked by the previous version as well.
+    monitor
+        .store
+        .mark_download_awaiting_import(DOWNLOAD_ID)
+        .await
+        .unwrap();
+    monitor.store = SqliteDownloadStore::open(monitor._root.path().join("data")).unwrap();
+    std::fs::remove_file(existing).unwrap();
+    monitor.run_cycles(&[true]).await;
+    let recovered = monitor.download().await;
+    assert_eq!(
+        recovered.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(recovered.last_error, None);
+    assert_eq!(monitor.manual_imports.requests.borrow().len(), 1);
 }
 
 #[tokio::test]
@@ -462,15 +476,29 @@ async fn existing_track_warning_survives_retrying_another_cue() {
     std::fs::copy(monitor.path("Album.flac"), monitor.path("Other.flac")).unwrap();
     monitor.run_cycles(&[true]).await;
     let download = monitor.download().await;
-    assert_eq!(
-        download.lifecycle_state,
-        DownloadLifecycleState::AwaitingImport
-    );
+    assert_eq!(download.lifecycle_state, DownloadLifecycleState::Failed);
     assert!(download
         .last_error
         .unwrap()
         .contains(&existing.display().to_string()));
-    assert_eq!(monitor.splitter.runs.get(), 3);
+    assert_eq!(monitor.splitter.runs.get(), 4);
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    monitor.splitter.settings.existing_tracks = ExistingTracks::Overwrite;
+    monitor.run_cycles(&[true]).await;
+    let recovered = monitor.download().await;
+    assert_eq!(
+        recovered.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(recovered.last_error, None);
+    assert_eq!(monitor.splitter.runs.get(), 5);
+    assert_eq!(
+        monitor.manual_imports.requests.borrow()[0]
+            .generated_tracks
+            .len(),
+        4
+    );
 }
 
 #[tokio::test]

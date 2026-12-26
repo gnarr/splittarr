@@ -275,7 +275,7 @@ That means generated files with the same names may be overwritten. This is usual
 
 While an album is being cut, its tracks are hidden files named `.splittarr-<n>.partial`; they get their final names once all of them are written. If a split fails before publishing any tracks, Splittarr retries it on the next processing cycle. Before retrying, it removes that CUE’s recorded partials and clears their database entries, including entries for missing files. If cleanup fails, the retry waits. Partial files are never offered to Lidarr. Each split uses unused names so it cannot replace source audio or other files. After an interruption, unrecorded partial files may need manual cleanup.
 
-If Splittarr is stopped in the short moment between naming the tracks and recording them, the next run finds tracks that already exist. With overwriting disabled it then skips the album and names those tracks in the download's *Last Error*; delete them and import the album manually, or enable overwriting before the next run.
+If Splittarr is stopped in the short moment between naming the tracks and recording them, the next run finds tracks that already exist. With overwriting disabled, Splittarr reports the conflicting tracks in *Last Error* and retries while the download remains in the queue. Move the conflicting files aside, or enable overwriting and restart Splittarr to replace them on the next cycle.
 
 To disable overwriting:
 

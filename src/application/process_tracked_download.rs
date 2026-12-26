@@ -154,15 +154,6 @@ where
             }
             continue;
         }
-        if cue_sheet.status == CueSheetStatus::TracksExist {
-            let message = cue_sheet
-                .message
-                .as_deref()
-                .unwrap_or("track files already exist");
-            append_log_line(&mut log, format!("Split skipped: {message}"));
-            split_warnings.push(format!("{}: {message}", cue_path.display()));
-            continue;
-        }
         if cue_sheet
             .tracks
             .iter()
@@ -249,7 +240,8 @@ where
                         .as_deref()
                         .unwrap_or("track files already exist");
                     append_log_line(&mut log, format!("Split skipped: {message}"));
-                    split_warnings.push(format!("{}: {message}", cue_path.display()));
+                    all_cues_complete = false;
+                    failures.push(format!("{}: {message}", cue_path.display()));
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                 }
             },
