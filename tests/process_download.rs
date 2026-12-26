@@ -308,6 +308,32 @@ async fn changed_partial_blocks_retry_but_removed_siblings_are_forgotten() {
 }
 
 #[tokio::test]
+async fn equal_length_replacement_survives_retry_and_queue_cleanup_after_restart() {
+    let mut monitor = Monitor::new();
+    album(&monitor, 0);
+    let source = monitor.path("Album.flac");
+    let whole = std::fs::read(&source).unwrap();
+    std::fs::write(&source, &whole[..whole.len() * 2 / 3]).unwrap();
+    monitor.run_cycles(&[true]).await;
+
+    let partial = Monitor::track_paths(&monitor.download().await).remove(0);
+    let replacement = vec![0x55; std::fs::read(&partial).unwrap().len()];
+    std::fs::rename(&partial, monitor.path("original")).unwrap();
+    write_file(&partial, &replacement);
+    monitor.store = SqliteDownloadStore::open(monitor._root.path().join("data")).unwrap();
+
+    monitor.run_cycles(&[true, false]).await;
+    let failed = monitor.download().await;
+    assert_eq!(monitor.splitter.runs.get(), 1);
+    assert_eq!(failed.lifecycle_state, DownloadLifecycleState::Failed);
+    assert_eq!(
+        failed.cue_sheets[0].tracks[0].cleanup_status,
+        TrackCleanupStatus::DeleteFailed
+    );
+    assert_eq!(std::fs::read(partial).unwrap(), replacement);
+}
+
+#[tokio::test]
 async fn partial_files_allow_retry_and_are_only_used_for_cleanup() {
     let mut monitor = Monitor::new();
     album(&monitor, 0);

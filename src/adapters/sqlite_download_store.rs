@@ -395,13 +395,14 @@ impl SqliteDownloadStore {
         for track in tracks {
             tx.execute(
                 "INSERT INTO tracks (
-                    id, path, cue_file_id, download_id, size_bytes, is_pregap, cleanup_status, cleanup_message, deleted_at
+                    id, path, cue_file_id, download_id, size_bytes, is_pregap, partial_identity, cleanup_status, cleanup_message, deleted_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, NULL)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, NULL)
                  ON CONFLICT(download_id, path) DO UPDATE SET
                     cue_file_id = excluded.cue_file_id,
                     size_bytes = excluded.size_bytes,
                     is_pregap = excluded.is_pregap,
+                    partial_identity = excluded.partial_identity,
                     cleanup_status = excluded.cleanup_status,
                     cleanup_message = excluded.cleanup_message,
                     deleted_at = excluded.deleted_at",
@@ -412,6 +413,7 @@ impl SqliteDownloadStore {
                     &cue_sheet.download_id,
                     track.size_bytes,
                     track.is_pregap,
+                    &track.partial_identity,
                 ],
             )?;
         }
@@ -960,7 +962,7 @@ fn tracks_for(
     cue_sheet_id: &str,
 ) -> Result<Vec<GeneratedTrack>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, cue_file_id, download_id, path, size_bytes, cleanup_status, cleanup_message, deleted_at, is_pregap
+        "SELECT id, cue_file_id, download_id, path, size_bytes, cleanup_status, cleanup_message, deleted_at, is_pregap, partial_identity
          FROM tracks
          WHERE cue_file_id = ?
          ORDER BY path",
@@ -968,6 +970,7 @@ fn tracks_for(
     let rows = stmt.query_map([cue_sheet_id], |row| {
         Ok(GeneratedTrack {
             is_pregap: row.get(8)?,
+            partial_identity: row.get(9)?,
             id: row.get(0)?,
             cue_sheet_id: row.get(1)?,
             download_id: row.get(2)?,
@@ -1140,6 +1143,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         "tracks",
         "is_pregap",
         "ALTER TABLE tracks ADD COLUMN is_pregap BOOLEAN NOT NULL DEFAULT FALSE",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "tracks",
+        "partial_identity",
+        "ALTER TABLE tracks ADD COLUMN partial_identity TEXT",
     )?;
     add_column_if_missing(
         &tx,
@@ -1449,6 +1458,7 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
@@ -1545,6 +1555,7 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
@@ -1570,6 +1581,7 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(789),
@@ -1622,6 +1634,7 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
@@ -1713,11 +1726,13 @@ mod tests {
             None,
             &[
                 RecordedTrack {
+                    partial_identity: None,
                     is_pregap: false,
                     path: "/downloads/album/01.flac".into(),
                     size_bytes: Some(111),
                 },
                 RecordedTrack {
+                    partial_identity: None,
                     is_pregap: false,
                     path: "/downloads/album/02.flac".into(),
                     size_bytes: Some(222),

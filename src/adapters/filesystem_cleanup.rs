@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+use crate::adapters::filesystem_cue_input_inspector::partial_identity;
 use crate::application::ports::TrackCleanup;
 use crate::domain::{CueSheet, GeneratedTrack, TrackCleanupOutcome, TrackCleanupStatus};
 
@@ -70,6 +71,8 @@ fn remove_track(cue: &CueSheet, track: &GeneratedTrack, path: &Path) -> std::io:
             || position.unwrap_or_default() == 0
             || !metadata.is_file()
             || track.size_bytes != i64::try_from(metadata.len()).ok()
+            || track.partial_identity.is_none()
+            || track.partial_identity != partial_identity(path, &metadata)
         {
             return Err(std::io::Error::other("not the recorded partial file"));
         }
@@ -108,6 +111,7 @@ mod tests {
             tracks: Vec::new(),
         };
         let track = GeneratedTrack {
+            partial_identity: None,
             is_pregap: false,
             id: "track-1".into(),
             cue_sheet_id: "cue-1".into(),
@@ -129,6 +133,7 @@ mod tests {
     fn cleanup_marks_missing_tracks_without_error() {
         let cues = [CueSheet {
             tracks: vec![GeneratedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),

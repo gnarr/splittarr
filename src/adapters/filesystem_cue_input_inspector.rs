@@ -27,6 +27,19 @@ impl CueInputInspector for FilesystemCueInputInspector {
             .map_err(|err| anyhow!("blocking task failed to join: {err}"))
     }
 
+    async fn partial_identity(&self, path: &Path) -> Result<Option<String>> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let metadata = fs::symlink_metadata(&path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            partial_identity(&path, &metadata)
+        })
+        .await
+        .map_err(|err| anyhow!("blocking task failed to join: {err}"))
+    }
+
     async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool> {
         let first = first.to_path_buf();
         let second = second.to_path_buf();
@@ -186,6 +199,38 @@ fn existing_audio_input(path: PathBuf) -> Option<CueReferencedAudioInput> {
         path,
         size_bytes: i64::try_from(metadata.len()).ok(),
     })
+}
+
+#[cfg(unix)]
+pub(crate) fn partial_identity(_path: &Path, metadata: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    // Include change time to detect same-inode rewrites and inode reuse.
+    Some(format!(
+        "unix:{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    ))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn partial_identity(path: &Path, _metadata: &fs::Metadata) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut digest = Sha1::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            return Some(format!("sha1:{}", STANDARD.encode(digest.finalize())));
+        }
+        digest.update(&buffer[..count]);
+    }
 }
 
 // One file under two names (a case-insensitive file system, a hard link) shares its device and inode.

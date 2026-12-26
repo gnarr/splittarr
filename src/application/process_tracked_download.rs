@@ -480,6 +480,11 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     for path in &result.tracks {
         tracks.push(RecordedTrack {
             is_pregap: result.pregap.as_ref() == Some(path),
+            partial_identity: if is_published(path) {
+                None
+            } else {
+                inspector.partial_identity(path).await?
+            },
             path: path.to_string_lossy().to_string(),
             size_bytes: inspector.file_size(path).await?,
         });
@@ -1111,6 +1116,7 @@ mod tests {
             message: None,
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
@@ -1258,6 +1264,7 @@ mod tests {
             message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                partial_identity: None,
                 is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),

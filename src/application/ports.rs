@@ -128,6 +128,9 @@ pub struct CueReferencedAudioInput {
 
 pub trait CueInputInspector {
     async fn file_size(&self, path: &Path) -> Result<Option<i64>>;
+    async fn partial_identity(&self, _path: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
     async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool>;
     async fn snapshot_inputs(&self, cue_path: &Path) -> Result<CueInputSnapshot>;
     async fn cue_metadata_hint(&self, cue_path: &Path) -> Result<CueMetadataHint>;
