@@ -187,10 +187,57 @@ fn parsed_track(track: Track) -> ParsedCueTrack {
     }
 }
 
+// rcue 0.1.3 adds whole seconds without overflow checks. Match its tokenization
+// (including empty fields) and leave other syntax errors to its strict/lenient parser.
+fn validate_timestamp_arithmetic(decoded: &str) -> Result<(), rcue::errors::CueError> {
+    use rcue::util::next_token;
+
+    for (index, line) in decoded.lines().enumerate() {
+        let mut chars = line.trim().chars();
+        match next_token(&mut chars).to_uppercase().as_str() {
+            "INDEX" => {
+                next_token(&mut chars);
+            }
+            "PREGAP" | "POSTGAP" => {}
+            _ => continue,
+        }
+        let time = next_token(&mut chars);
+        let mut parts = time.splitn(3, ':');
+        let (Some(minutes), Some(seconds), Some(frames)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(minutes), Ok(seconds), Ok(frames)) = (
+            minutes.parse::<u64>(),
+            seconds.parse::<u64>(),
+            frames.parse::<f64>(),
+        ) else {
+            continue;
+        };
+        let whole_seconds = (frames / 75.0).floor();
+        if !whole_seconds.is_finite()
+            || whole_seconds >= u64::MAX as f64
+            || minutes
+                .checked_mul(60)
+                .and_then(|n| n.checked_add(seconds))
+                .and_then(|n| n.checked_add(whole_seconds as u64))
+                .is_none()
+        {
+            return Err(rcue::errors::CueError::Parse(format!(
+                "timestamp overflow on line {}: {time}",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn parse_decoded_cue(
     decoded: &str,
     strict: bool,
 ) -> std::result::Result<Cue, rcue::errors::CueError> {
+    validate_timestamp_arithmetic(decoded)?;
     let mut reader = Cursor::new(decoded.as_bytes());
     let mut cue = parse(&mut reader, strict)?;
     cue.files.dedup_by(|next, previous| {
@@ -272,6 +319,31 @@ FILE \"альбом.flac\" WAVE\n\
         FilesystemCueReader::default()
             .read_cue(cue_path, parsing)
             .await
+    }
+
+    #[tokio::test]
+    async fn rejects_timestamp_overflow_before_rcue_parses_indices_or_gaps() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("album.cue");
+        for field in [
+            "INDEX 01 307445734561825861:00:00",
+            "pregap 307445734561825860:16:00",
+            "POSTGAP 00:18446744073709551615:75",
+            "INDEX  01:18446744073709551615:00",
+        ] {
+            fs::write(
+                &path,
+                format!("FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    {field}\n"),
+            )
+            .unwrap();
+            for mode in [CueParsing::Lenient, CueParsing::Strict] {
+                let error = read(&path, mode).await.unwrap_err();
+                assert!(
+                    error.to_string().contains("timestamp overflow"),
+                    "{field}: {error}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
