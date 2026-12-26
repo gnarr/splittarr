@@ -531,6 +531,7 @@ fn cue_status_label(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Pending => "pending",
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
+        CueSheetStatus::TracksExist => "tracks_exist",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -559,7 +560,7 @@ fn cue_status_class(state: CueSheetStatus) -> &'static str {
     match state {
         CueSheetStatus::Split => "status status-ok",
         CueSheetStatus::Failed => "status status-error",
-        CueSheetStatus::Skipped => "status status-warn",
+        CueSheetStatus::Skipped | CueSheetStatus::TracksExist => "status status-warn",
         CueSheetStatus::Pending => "status status-active",
     }
 }

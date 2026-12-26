@@ -300,7 +300,7 @@ async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() 
         download.lifecycle_state,
         DownloadLifecycleState::AwaitingImport
     );
-    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::Skipped);
+    assert_eq!(download.cue_sheets[0].status, CueSheetStatus::TracksExist);
     assert_eq!(
         download.last_error,
         Some(format!(
@@ -314,6 +314,40 @@ async fn an_album_held_back_by_an_existing_track_awaits_import_with_a_warning() 
         std::fs::read(&existing).expect("the existing track is readable"),
         b"kept"
     );
+}
+
+#[tokio::test]
+async fn existing_track_warning_survives_retrying_another_cue() {
+    let mut monitor = Monitor::new();
+    monitor.splitter.settings.existing_tracks = ExistingTracks::Keep;
+    album(&monitor, 0);
+    let existing = monitor.path("Artist - Album - 02 - Two.flac");
+    write_file(&existing, b"kept");
+    write_file(&monitor.path("Other.flac"), b"invalid");
+    CueSheet::album(vec![CueFile::wave(
+        "Other.flac",
+        vec![CueTrack::audio("Other", 0)],
+    )])
+    .write(&monitor.path("Other.cue"));
+
+    monitor.run_cycles(&[true]).await;
+    assert_eq!(
+        monitor.download().await.lifecycle_state,
+        DownloadLifecycleState::Failed
+    );
+
+    std::fs::copy(monitor.path("Album.flac"), monitor.path("Other.flac")).unwrap();
+    monitor.run_cycles(&[true]).await;
+    let download = monitor.download().await;
+    assert_eq!(
+        download.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert!(download
+        .last_error
+        .unwrap()
+        .contains(&existing.display().to_string()));
+    assert_eq!(monitor.splitter.runs.get(), 3);
 }
 
 #[tokio::test]

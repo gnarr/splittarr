@@ -794,6 +794,7 @@ fn cue_sheet_status_to_db(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Pending => "pending",
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
+        CueSheetStatus::TracksExist => "tracks_exist",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -802,6 +803,7 @@ fn cue_sheet_status_from_db(value: &str) -> CueSheetStatus {
     match value {
         "split" => CueSheetStatus::Split,
         "skipped" => CueSheetStatus::Skipped,
+        "tracks_exist" => CueSheetStatus::TracksExist,
         "failed" => CueSheetStatus::Failed,
         _ => CueSheetStatus::Pending,
     }

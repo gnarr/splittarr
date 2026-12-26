@@ -46,6 +46,7 @@ pub enum CueSheetStatus {
     Pending,
     Split,
     Skipped,
+    TracksExist,
     Failed,
 }
 

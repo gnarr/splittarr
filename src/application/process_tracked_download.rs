@@ -140,6 +140,15 @@ where
             );
             continue;
         }
+        if cue_sheet.status == CueSheetStatus::TracksExist {
+            let message = cue_sheet
+                .message
+                .as_deref()
+                .unwrap_or("track files already exist");
+            append_log_line(&mut log, format!("Split skipped: {message}"));
+            split_warnings.push(format!("{}: {message}", cue_path.display()));
+            continue;
+        }
         if !cue_sheet.tracks.is_empty() {
             append_log_line(
                 &mut log,
@@ -387,7 +396,8 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
 ) -> Result<()> {
     let status = match result.status {
         SplitStatus::Split => CueSheetStatus::Split,
-        SplitStatus::Skipped | SplitStatus::TracksExist => CueSheetStatus::Skipped,
+        SplitStatus::Skipped => CueSheetStatus::Skipped,
+        SplitStatus::TracksExist => CueSheetStatus::TracksExist,
         SplitStatus::Failed => CueSheetStatus::Failed,
     };
     let mut tracks = Vec::with_capacity(result.tracks.len());
