@@ -162,10 +162,11 @@ where
             }
             continue;
         }
-        if cue_sheet
-            .tracks
-            .iter()
-            .any(|track| is_published(Path::new(&track.path)))
+        if cue_sheet.status != CueSheetStatus::Incomplete
+            && cue_sheet
+                .tracks
+                .iter()
+                .any(|track| is_published(Path::new(&track.path)))
         {
             append_log_line(
                 &mut log,
@@ -182,22 +183,23 @@ where
             continue;
         }
 
-        if cue_sheet.status == CueSheetStatus::Failed && !cue_sheet.tracks.is_empty() {
-            if let Err(err) =
-                clear_retry_partials(store, inspector, cleanup, &cue_sheet, &inputs).await
-            {
-                let message = format!(
-                    "{}: failed to clean up partial tracks: {err:#}",
-                    cue_path.display()
-                );
-                append_log_line(&mut log, &message);
-                failures.push(message);
-                all_cues_complete = false;
-                continue;
+        let mut published = Vec::new();
+        if !cue_sheet.tracks.is_empty() {
+            match prepare_retry(store, inspector, cleanup, &cue_sheet, &inputs).await {
+                Ok(paths) => published = paths,
+                Err(err) => {
+                    let message = format!(
+                        "{}: failed to clean up partial tracks: {err:#}",
+                        cue_path.display()
+                    );
+                    append_log_line(&mut log, &message);
+                    failures.push(message);
+                    all_cues_complete = false;
+                    continue;
+                }
             }
         }
-
-        match splitter.split_cue(&cue_path, &inputs).await {
+        match splitter.split_cue(&cue_path, &inputs, &published).await {
             Ok(result) => match result.status {
                 SplitStatus::Failed => {
                     let message = result
@@ -214,7 +216,9 @@ where
                         append_log_line(&mut log, format!("  written: {}", track.display()));
                     }
                     let entry = format!("{}: {message}", cue_path.display());
-                    if !result.tracks.iter().any(|path| is_published(path)) {
+                    if result.tracks.is_empty()
+                        || result.tracks.iter().any(|path| !is_published(path))
+                    {
                         all_cues_complete = false;
                         failures.push(entry);
                     } else {
@@ -263,8 +267,13 @@ where
                 );
                 failures.push(format!("{}: {message}", cue_path.display()));
                 append_log_line(&mut log, format!("Split failed: {message}"));
+                let status = if cue_sheet.status == CueSheetStatus::Incomplete {
+                    CueSheetStatus::Incomplete
+                } else {
+                    CueSheetStatus::Failed
+                };
                 store
-                    .record_cue_result(&cue_sheet, CueSheetStatus::Failed, Some(&message), &[])
+                    .record_cue_result(&cue_sheet, status, Some(&message), &[])
                     .await?;
             }
         }
@@ -423,16 +432,27 @@ async fn write_log_best_effort<L: DownloadLog>(
     }
 }
 
-async fn clear_retry_partials(
+async fn prepare_retry(
     store: &impl DownloadStore,
     inspector: &impl CueInputInspector,
     cleanup: &impl TrackCleanup,
     cue: &CueSheet,
     inputs: &[PathBuf],
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
+    let mut published = Vec::new();
     let mut cleared = Vec::new();
     let mut retry = cue.clone();
     'tracks: for track in std::mem::take(&mut retry.tracks) {
+        let path = Path::new(&track.path);
+        if is_published(path) {
+            if track.partial_identity.is_some()
+                && inspector.partial_identity(path).await? == track.partial_identity
+                && inspector.file_size(path).await? == track.size_bytes
+            {
+                published.push(path.to_path_buf());
+            }
+            continue;
+        }
         if matches!(
             track.cleanup_status,
             TrackCleanupStatus::Deleted | TrackCleanupStatus::Missing
@@ -452,6 +472,10 @@ async fn clear_retry_partials(
         }
         retry.tracks.push(track);
     }
+    if cleared.is_empty() && retry.tracks.is_empty() {
+        return Ok(published);
+    }
+    let expected = cleared.len() + retry.tracks.len();
     let outcomes = cleanup.cleanup_tracks(&[retry]).await?;
     let mut failures = Vec::new();
     for outcome in outcomes {
@@ -468,8 +492,8 @@ async fn clear_retry_partials(
     if !failures.is_empty() {
         return Err(anyhow!("{}", failures.join("; ")));
     }
-    anyhow::ensure!(cleared.len() == cue.tracks.len(), "incomplete cleanup");
-    Ok(())
+    anyhow::ensure!(cleared.len() == expected, "incomplete cleanup");
+    Ok(published)
 }
 
 async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
@@ -481,6 +505,17 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     let status = match result.status {
         SplitStatus::Split => CueSheetStatus::Split,
         SplitStatus::Skipped => CueSheetStatus::Skipped,
+        SplitStatus::Failed | SplitStatus::TracksExist
+            if cue_sheet.status == CueSheetStatus::Incomplete =>
+        {
+            CueSheetStatus::Incomplete
+        }
+        SplitStatus::Failed
+            if result.tracks.iter().any(|p| is_published(p))
+                && result.tracks.iter().any(|p| !is_published(p)) =>
+        {
+            CueSheetStatus::Incomplete
+        }
         SplitStatus::TracksExist => CueSheetStatus::TracksExist,
         SplitStatus::Failed => CueSheetStatus::Failed,
     };
@@ -488,7 +523,7 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     for path in &result.tracks {
         tracks.push(RecordedTrack {
             is_pregap: result.pregap.as_ref() == Some(path),
-            partial_identity: if is_published(path) {
+            partial_identity: if is_published(path) && status != CueSheetStatus::Incomplete {
                 None
             } else {
                 inspector.partial_identity(path).await?
@@ -787,7 +822,12 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
-        async fn split_cue(&self, cue_path: &Path, _inputs: &[PathBuf]) -> Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
                 pregap: None,
@@ -804,7 +844,12 @@ mod tests {
     }
 
     impl CueSplitter for RejectingSplitter {
-        async fn split_cue(&self, cue_path: &Path, _inputs: &[PathBuf]) -> Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
                 pregap: None,

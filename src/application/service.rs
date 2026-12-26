@@ -259,6 +259,7 @@ mod tests {
             &self,
             _cue_path: &Path,
             _inputs: &[PathBuf],
+            _published: &[PathBuf],
         ) -> anyhow::Result<SplitOutcome> {
             fs::write(&self.output_track, b"track").unwrap();
             Ok(SplitOutcome {
@@ -418,6 +419,7 @@ FILE "album.flac" WAVE
             &self,
             _cue_path: &Path,
             _inputs: &[PathBuf],
+            _published: &[PathBuf],
         ) -> anyhow::Result<SplitOutcome> {
             *self.calls.lock().unwrap() += 1;
             for track in &self.written {

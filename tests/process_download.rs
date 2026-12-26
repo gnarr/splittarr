@@ -88,9 +88,14 @@ struct CountingSplitter {
 }
 
 impl CueSplitter for &CountingSplitter {
-    async fn split_cue(&self, cue_path: &Path, inputs: &[PathBuf]) -> Result<SplitOutcome> {
+    async fn split_cue(
+        &self,
+        cue_path: &Path,
+        inputs: &[PathBuf],
+        published: &[PathBuf],
+    ) -> Result<SplitOutcome> {
         self.runs.set(self.runs.get() + 1);
-        split_with_inputs(cue_path, &self.settings, inputs).await
+        split_with_inputs(cue_path, &self.settings, inputs, published).await
     }
 }
 
@@ -265,6 +270,68 @@ async fn a_track_cannot_overwrite_a_later_cues_source_or_its_alias() {
     monitor.run_cycles(&[true, false]).await;
     assert!(std::fs::read(&source).unwrap() == original);
     assert!(!alias.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_late_conflict_on_the_second_track_can_recover_after_restart() {
+    let mut monitor = Monitor::new();
+    monitor.splitter.settings.existing_tracks = ExistingTracks::Keep;
+    album(&monitor, 0);
+    let conflict = monitor.path("Artist - Album - 02 - Two.flac");
+    let missing = monitor.path("missing.flac");
+    // A dangling link passes the metadata check but blocks atomic publication.
+    std::os::unix::fs::symlink(&missing, &conflict).unwrap();
+    monitor.run_cycles(&[true]).await;
+    let failed = monitor.download().await;
+    assert_eq!(failed.lifecycle_state, DownloadLifecycleState::Failed);
+    assert_eq!(failed.cue_sheets[0].status, CueSheetStatus::Incomplete);
+    assert_eq!(std::fs::read_link(&conflict).unwrap(), missing);
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    use std::os::unix::fs::MetadataExt;
+    let first = monitor.path("Artist - Album - 01 - One.flac");
+    let inode = std::fs::metadata(&first).unwrap().ino();
+    // Simulate the state left by older versions after publishing only track 01.
+    monitor
+        .store
+        .record_cue_result(&failed.cue_sheets[0], CueSheetStatus::Failed, None, &[])
+        .await
+        .unwrap();
+    monitor
+        .store
+        .mark_download_awaiting_import(DOWNLOAD_ID)
+        .await
+        .unwrap();
+    monitor.store = SqliteDownloadStore::open(monitor._root.path().join("data")).unwrap();
+    std::fs::remove_file(&conflict).unwrap();
+    write_file(&conflict, b"still occupied");
+    monitor.run_cycles(&[true]).await;
+    let blocked = monitor.download().await;
+    assert_eq!(blocked.lifecycle_state, DownloadLifecycleState::Failed);
+    assert_eq!(blocked.cue_sheets[0].status, CueSheetStatus::Incomplete);
+    assert_eq!(Monitor::track_paths(&blocked), std::slice::from_ref(&first));
+    assert_eq!(std::fs::read(&conflict).unwrap(), b"still occupied");
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    monitor.store = SqliteDownloadStore::open(monitor._root.path().join("data")).unwrap();
+    std::fs::remove_file(conflict).unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert_eq!(std::fs::metadata(&first).unwrap().ino(), inode);
+    let recovered = monitor.download().await;
+    assert_eq!(
+        recovered.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(recovered.last_error, None);
+    assert_eq!(monitor.splitter.runs.get(), 3);
+    assert_eq!(
+        monitor.manual_imports.requests.borrow()[0]
+            .generated_tracks
+            .len(),
+        3
+    );
+    assert_eq!(Monitor::track_paths(&recovered).len(), 3);
 }
 
 #[tokio::test]

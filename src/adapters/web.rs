@@ -532,6 +532,7 @@ fn cue_status_label(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
         CueSheetStatus::TracksExist => "tracks_exist",
+        CueSheetStatus::Incomplete => "incomplete",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -559,7 +560,7 @@ fn lifecycle_class(state: &DownloadLifecycleState) -> &'static str {
 fn cue_status_class(state: CueSheetStatus) -> &'static str {
     match state {
         CueSheetStatus::Split => "status status-ok",
-        CueSheetStatus::Failed => "status status-error",
+        CueSheetStatus::Failed | CueSheetStatus::Incomplete => "status status-error",
         CueSheetStatus::Skipped | CueSheetStatus::TracksExist => "status status-warn",
         CueSheetStatus::Pending => "status status-active",
     }

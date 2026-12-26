@@ -154,8 +154,12 @@ pub trait CueInputInspector {
 }
 
 pub trait CueSplitter {
-    async fn split_cue(&self, cue_path: &Path, download_inputs: &[PathBuf])
-        -> Result<SplitOutcome>;
+    async fn split_cue(
+        &self,
+        cue_path: &Path,
+        download_inputs: &[PathBuf],
+        published: &[PathBuf],
+    ) -> Result<SplitOutcome>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

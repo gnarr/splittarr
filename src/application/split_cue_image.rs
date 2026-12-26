@@ -44,6 +44,7 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
         &self,
         cue_path: &Path,
         download_inputs: &[PathBuf],
+        published: &[PathBuf],
     ) -> Result<SplitOutcome> {
         let cue = self
             .cue_reader
@@ -114,7 +115,8 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
         if self.settings.existing_tracks == ExistingTracks::Keep {
             let mut existing = Vec::new();
             for target in &targets {
-                if self.inspector.file_size(target).await?.is_some() {
+                if !published.contains(target) && self.inspector.file_size(target).await?.is_some()
+                {
                     existing.push(target.display().to_string());
                 }
             }
@@ -137,8 +139,13 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
             .map(|file| SourceCut {
                 source: cue_dir.join(&file.source_name),
                 track_encoding: file.track_encoding,
-                tracks: file.tracks,
+                tracks: file
+                    .tracks
+                    .into_iter()
+                    .filter(|track| !published.contains(&cue_dir.join(&track.file_name)))
+                    .collect(),
             })
+            .filter(|cut| !cut.tracks.is_empty())
             .collect();
         let extraction = self
             .audio_files
@@ -149,7 +156,7 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
             None => SplitOutcome {
                 pregap: plan.has_pregap.then(|| targets[0].clone()),
                 status: SplitStatus::Split,
-                tracks: extraction.written,
+                tracks: targets,
                 message: None,
             },
         })
@@ -299,7 +306,7 @@ mod tests {
                 pregap: Pregap::Discard,
             },
         )
-        .split_cue(&dir.join("album.cue"), &[])
+        .split_cue(&dir.join("album.cue"), &[], &[])
         .await
         .expect("the split runs")
     }

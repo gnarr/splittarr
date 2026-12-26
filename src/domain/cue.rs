@@ -47,6 +47,7 @@ pub enum CueSheetStatus {
     Split,
     Skipped,
     TracksExist,
+    Incomplete,
     Failed,
 }
 

@@ -57,7 +57,8 @@ fn cleanup_tracks(cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
 }
 
 fn remove_track(cue: &CueSheet, track: &GeneratedTrack, path: &Path) -> std::io::Result<()> {
-    if path.extension().is_some_and(|ext| ext == "partial") {
+    let partial = path.extension().is_some_and(|ext| ext == "partial");
+    if partial || track.partial_identity.is_some() {
         let position = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -68,7 +69,7 @@ fn remove_track(cue: &CueSheet, track: &GeneratedTrack, path: &Path) -> std::io:
         if track.cue_sheet_id != cue.id
             || track.download_id != cue.download_id
             || path.parent() != Path::new(&cue.path).parent()
-            || position.unwrap_or_default() == 0
+            || (partial && position.unwrap_or_default() == 0)
             || !metadata.is_file()
             || track.size_bytes != i64::try_from(metadata.len()).ok()
             || track.partial_identity.is_none()

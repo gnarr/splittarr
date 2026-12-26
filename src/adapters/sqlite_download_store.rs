@@ -821,6 +821,7 @@ fn cue_sheet_status_to_db(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
         CueSheetStatus::TracksExist => "tracks_exist",
+        CueSheetStatus::Incomplete => "incomplete",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -830,6 +831,7 @@ fn cue_sheet_status_from_db(value: &str) -> CueSheetStatus {
         "split" => CueSheetStatus::Split,
         "skipped" => CueSheetStatus::Skipped,
         "tracks_exist" => CueSheetStatus::TracksExist,
+        "incomplete" => CueSheetStatus::Incomplete,
         "failed" => CueSheetStatus::Failed,
         _ => CueSheetStatus::Pending,
     }
@@ -1236,11 +1238,19 @@ fn migrate(conn: &mut Connection) -> Result<()> {
          ON tracks(download_id, path)",
         [],
     )?;
-    // Older splitters parked unresolved conflicts and partial-only failures awaiting import.
+    // A previous version treated partially published albums as terminal rejections.
+    tx.execute(
+        "UPDATE cue_files SET status = 'incomplete'
+         WHERE status = 'failed' AND id IN (
+             SELECT cue_file_id FROM tracks GROUP BY cue_file_id
+             HAVING SUM(path GLOB '*.partial') BETWEEN 1 AND COUNT(*) - 1
+         )",
+        [],
+    )?;
     tx.execute(
         "UPDATE downloads SET lifecycle_state = 'failed'
          WHERE lifecycle_state = 'awaiting_import' AND download_id IN (
-             SELECT download_id FROM cue_files WHERE status = 'tracks_exist'
+             SELECT download_id FROM cue_files WHERE status IN ('tracks_exist', 'incomplete')
              UNION
              SELECT c.download_id FROM cue_files c JOIN tracks t ON t.cue_file_id = c.id
              WHERE c.status = 'failed'
