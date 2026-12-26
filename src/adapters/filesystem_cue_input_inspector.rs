@@ -103,6 +103,7 @@ fn snapshot_inputs_sync(
                 cue_path.display()
             );
             return Ok(CueInputSnapshot {
+                content_fingerprint: None,
                 cue_size_bytes,
                 audio_inputs: Vec::new(),
             });
@@ -116,7 +117,23 @@ fn snapshot_inputs_sync(
         .filter_map(existing_audio_input)
         .collect();
 
+    let sources = cue
+        .files
+        .iter()
+        .filter(|file| {
+            file.tracks
+                .iter()
+                .any(|track| track.format.eq_ignore_ascii_case("AUDIO"))
+        })
+        .map(|file| content_digest(&cue_dir.join(&file.file)))
+        .collect::<Option<Vec<_>>>();
+    let content_fingerprint = content_digest(cue_path)
+        .zip(sources)
+        .map(|(cue, audio)| serde_json::to_string(&(cue, audio, cue_reader.encoding_names())))
+        .transpose()?;
+
     Ok(CueInputSnapshot {
+        content_fingerprint,
         cue_size_bytes,
         audio_inputs,
     })
@@ -218,10 +235,17 @@ pub(crate) fn partial_identity(_path: &Path, metadata: &fs::Metadata) -> Option<
 
 #[cfg(not(unix))]
 pub(crate) fn partial_identity(path: &Path, _metadata: &fs::Metadata) -> Option<String> {
+    content_digest(path)
+}
+
+fn content_digest(path: &Path) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use sha1::{Digest, Sha1};
     use std::io::Read;
 
+    if !path.is_file() {
+        return None;
+    }
     let mut file = fs::File::open(path).ok()?;
     let mut digest = Sha1::new();
     let mut buffer = [0; 64 * 1024];

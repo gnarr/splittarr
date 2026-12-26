@@ -379,15 +379,30 @@ impl SqliteDownloadStore {
     ) -> Result<()> {
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
+        // Only a retry of the same plan can carry forward earlier publications.
+        tx.execute(
+            "DELETE FROM tracks WHERE cue_file_id = ?1 AND download_id = ?2
+             AND (?3 OR NOT EXISTS (
+                 SELECT 1 FROM cue_files WHERE id = ?1 AND split_fingerprint = ?4
+             ))",
+            params![
+                cue_sheet.id,
+                cue_sheet.download_id,
+                status.is_terminal_success(),
+                cue_sheet.split_fingerprint
+            ],
+        )?;
         tx.execute(
             "UPDATE cue_files
-             SET status = :status,
+             SET split_fingerprint = :split_fingerprint,
+                 status = :status,
                  message = :message,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = :id",
             named_params! {
                 ":id": &cue_sheet.id,
                 ":status": cue_sheet_status_to_db(status),
+                ":split_fingerprint": &cue_sheet.split_fingerprint,
                 ":message": message,
             },
         )?;
@@ -882,7 +897,7 @@ fn lifecycle_state_from_row(
 
 fn cue_sheets_for(conn: &Connection, download_id: &str) -> rusqlite::Result<Vec<CueSheet>> {
     let mut stmt = conn.prepare(
-        "SELECT id, path, download_id, status, message, updated_at
+        "SELECT id, path, download_id, status, message, updated_at, split_fingerprint
          FROM cue_files
          WHERE download_id = ?
          ORDER BY path",
@@ -890,6 +905,7 @@ fn cue_sheets_for(conn: &Connection, download_id: &str) -> rusqlite::Result<Vec<
     let rows = stmt.query_map([download_id], |row| {
         let id: String = row.get(0)?;
         Ok(CueSheet {
+            split_fingerprint: row.get(6)?,
             tracks: tracks_for(conn, &id)?,
             id,
             path: row.get(1)?,
@@ -939,13 +955,14 @@ fn cue_sheet_by_download_and_path(
     path: &str,
 ) -> rusqlite::Result<Option<CueSheet>> {
     conn.query_row(
-        "SELECT id, path, download_id, status, message, updated_at
+        "SELECT id, path, download_id, status, message, updated_at, split_fingerprint
          FROM cue_files
          WHERE download_id = ? AND path = ?",
         params![download_id, path],
         |row| {
             let id: String = row.get(0)?;
             Ok(CueSheet {
+                split_fingerprint: row.get(6)?,
                 tracks: tracks_for(conn, &id)?,
                 id,
                 path: row.get(1)?,
@@ -1127,6 +1144,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         "cue_files",
         "message",
         "ALTER TABLE cue_files ADD COLUMN message TEXT",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "cue_files",
+        "split_fingerprint",
+        "ALTER TABLE cue_files ADD COLUMN split_fingerprint TEXT",
     )?;
     add_column_if_missing(
         &tx,

@@ -136,33 +136,13 @@ where
         cues.push((cue_path, cue_sheet, snapshot));
     }
 
-    for (cue_path, cue_sheet, snapshot) in cues {
+    let settings = splitter.settings_key();
+    for (cue_path, mut cue_sheet, snapshot) in cues {
         append_log_line(&mut log, "");
         append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         append_input_snapshot(&mut log, &snapshot);
 
-        if cue_sheet.status.is_terminal_success() {
-            append_log_line(
-                &mut log,
-                format!(
-                    "Split status: already {:?}; using {} recorded track(s)",
-                    cue_sheet.status,
-                    cue_sheet.tracks.len()
-                ),
-            );
-            for track in &cue_sheet.tracks {
-                let path = PathBuf::from(&track.path);
-                if !is_published(&path) {
-                    continue;
-                }
-                if track.is_pregap {
-                    pregaps.push(path.clone());
-                }
-                generated_tracks.push(path);
-            }
-            continue;
-        }
-        if cue_sheet.status != CueSheetStatus::Incomplete
+        if cue_sheet.status == CueSheetStatus::Failed
             && cue_sheet
                 .tracks
                 .iter()
@@ -183,9 +163,15 @@ where
             continue;
         }
 
+        let fingerprint = snapshot
+            .content_fingerprint
+            .zip(settings.as_ref())
+            .map(|(inputs, settings)| format!("v1:{inputs}:{settings}"));
+        let unchanged = fingerprint.is_some() && cue_sheet.split_fingerprint == fingerprint;
+        cue_sheet.split_fingerprint = fingerprint;
         let mut published = Vec::new();
         if !cue_sheet.tracks.is_empty() {
-            match prepare_retry(store, inspector, cleanup, &cue_sheet, &inputs).await {
+            match prepare_retry(store, inspector, cleanup, &cue_sheet, &inputs, unchanged).await {
                 Ok(paths) => published = paths,
                 Err(err) => {
                     let message = format!(
@@ -199,6 +185,35 @@ where
                 }
             }
         }
+        if unchanged
+            && cue_sheet.status.is_terminal_success()
+            && published.len() == cue_sheet.tracks.len()
+        {
+            append_log_line(
+                &mut log,
+                format!(
+                    "Split status: already {:?}; using {} recorded track(s)",
+                    cue_sheet.status,
+                    cue_sheet.tracks.len()
+                ),
+            );
+            for track in &cue_sheet.tracks {
+                let path = PathBuf::from(&track.path);
+                if !is_published(&path) {
+                    continue;
+                }
+                if track.is_pregap {
+                    pregaps.push(path.clone());
+                }
+                generated_tracks.push(path);
+            }
+            continue;
+        }
+        cue_sheet.status = if published.is_empty() {
+            CueSheetStatus::Pending
+        } else {
+            CueSheetStatus::Incomplete
+        };
         match splitter.split_cue(&cue_path, &inputs, &published).await {
             Ok(result) => match result.status {
                 SplitStatus::Failed => {
@@ -438,6 +453,7 @@ async fn prepare_retry(
     cleanup: &impl TrackCleanup,
     cue: &CueSheet,
     inputs: &[PathBuf],
+    unchanged: bool,
 ) -> Result<Vec<PathBuf>> {
     let mut published = Vec::new();
     let mut cleared = Vec::new();
@@ -445,7 +461,8 @@ async fn prepare_retry(
     'tracks: for track in std::mem::take(&mut retry.tracks) {
         let path = Path::new(&track.path);
         if is_published(path) {
-            if track.partial_identity.is_some()
+            if unchanged
+                && track.partial_identity.is_some()
                 && inspector.partial_identity(path).await? == track.partial_identity
                 && inspector.file_size(path).await? == track.size_bytes
             {
@@ -523,11 +540,7 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     for path in &result.tracks {
         tracks.push(RecordedTrack {
             is_pregap: result.pregap.as_ref() == Some(path),
-            partial_identity: if is_published(path) && status != CueSheetStatus::Incomplete {
-                None
-            } else {
-                inspector.partial_identity(path).await?
-            },
+            partial_identity: inspector.partial_identity(path).await?,
             path: path.to_string_lossy().to_string(),
             size_bytes: inspector.file_size(path).await?,
         });
@@ -692,6 +705,7 @@ mod tests {
                 return Ok(cue_sheet);
             }
             Ok(CueSheet {
+                split_fingerprint: None,
                 id: format!("cue:{}", path.display()),
                 download_id: download_id.to_owned(),
                 path: path.to_string_lossy().to_string(),
@@ -769,6 +783,10 @@ mod tests {
     }
 
     impl CueInputInspector for FakeInspector {
+        async fn partial_identity(&self, _path: &Path) -> Result<Option<String>> {
+            Ok(Some("track".into()))
+        }
+
         async fn file_size(&self, path: &Path) -> Result<Option<i64>> {
             Ok(fs::metadata(path)
                 .ok()
@@ -793,6 +811,7 @@ mod tests {
                 Vec::new()
             };
             Ok(CueInputSnapshot {
+                content_fingerprint: Some("inputs".into()),
                 cue_size_bytes,
                 audio_inputs,
             })
@@ -822,6 +841,10 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
+        fn settings_key(&self) -> Option<String> {
+            Some("settings".into())
+        }
+
         async fn split_cue(
             &self,
             cue_path: &Path,
@@ -1162,6 +1185,7 @@ mod tests {
 
         let store = FakeStore::default();
         store.cue_sheets.lock().unwrap().push(CueSheet {
+            split_fingerprint: Some("v1:inputs:settings".into()),
             id: "cue-1".into(),
             download_id: "download-1".into(),
             path: cue_path.to_string_lossy().to_string(),
@@ -1169,7 +1193,7 @@ mod tests {
             message: None,
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
-                partial_identity: None,
+                partial_identity: Some("track".into()),
                 is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
@@ -1310,6 +1334,7 @@ mod tests {
         let written = tmp.path().join("00 - pregap.flac");
         let store = FakeStore::default();
         store.cue_sheets.lock().unwrap().push(CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: "download-1".into(),
             path: cue_path.to_string_lossy().to_string(),

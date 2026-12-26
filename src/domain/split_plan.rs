@@ -14,12 +14,12 @@ const TRACK_ENCODING: AudioEncoding = AudioEncoding::Flac;
 const PREGAP_NUMBER: &str = "00";
 const PREGAP_TITLE: &str = "pregap";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TrackNaming {
     parts: Vec<NamePart>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 enum NamePart {
     Literal(String),
     Performer,
@@ -107,7 +107,7 @@ impl TrackNaming {
 
 /// Audio before a FILE's first INDEX 01 is never part of a track; `Keep` writes as 00 that of the
 /// first FILE with audio tracks, unless a data track comes first in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Pregap {
     Discard,
     Keep,

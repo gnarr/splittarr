@@ -839,6 +839,7 @@ mod tests {
             captured_at: "2026-06-12 12:00:00".into(),
         }];
         download.cue_sheets = vec![CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: "abc".into(),
             path: "/downloads/album/album.cue".into(),

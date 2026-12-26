@@ -227,6 +227,7 @@ mod tests {
 
         async fn snapshot_inputs(&self, cue_path: &Path) -> anyhow::Result<CueInputSnapshot> {
             Ok(CueInputSnapshot {
+                content_fingerprint: None,
                 cue_size_bytes: fs::metadata(cue_path)
                     .ok()
                     .and_then(|metadata| i64::try_from(metadata.len()).ok()),

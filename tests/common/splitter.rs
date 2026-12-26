@@ -1,6 +1,6 @@
 //! The splitter under test and the settings a test can vary; the only file that names the implementation.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -39,17 +39,14 @@ impl Default for SplitterSettings {
 }
 
 pub(crate) async fn split(cue_path: &Path, settings: &SplitterSettings) -> Result<SplitOutcome> {
-    split_with_inputs(cue_path, settings, &[], &[]).await
+    build_splitter(settings)?
+        .split_cue(cue_path, &[], &[])
+        .await
 }
 
-pub(crate) async fn split_with_inputs(
-    cue_path: &Path,
-    settings: &SplitterSettings,
-    inputs: &[PathBuf],
-    published: &[PathBuf],
-) -> Result<SplitOutcome> {
+pub(crate) fn build_splitter(settings: &SplitterSettings) -> Result<impl CueSplitter> {
     let cue_reader = FilesystemCueReader::new(&settings.legacy_encodings)?;
-    let splitter = SplitCueImage::new(
+    Ok(SplitCueImage::new(
         cue_reader.clone(),
         SymphoniaAudioFiles::new(),
         FilesystemCueInputInspector::new(cue_reader),
@@ -59,6 +56,5 @@ pub(crate) async fn split_with_inputs(
             parsing: settings.parsing,
             pregap: settings.pregap,
         },
-    );
-    splitter.split_cue(cue_path, inputs, published).await
+    ))
 }

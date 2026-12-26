@@ -116,6 +116,7 @@ pub trait CueScanner {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueInputSnapshot {
+    pub content_fingerprint: Option<String>,
     pub cue_size_bytes: Option<i64>,
     pub audio_inputs: Vec<CueReferencedAudioInput>,
 }
@@ -154,6 +155,10 @@ pub trait CueInputInspector {
 }
 
 pub trait CueSplitter {
+    fn settings_key(&self) -> Option<String> {
+        None
+    }
+
     async fn split_cue(
         &self,
         cue_path: &Path,
@@ -162,7 +167,7 @@ pub trait CueSplitter {
     ) -> Result<SplitOutcome>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum CueParsing {
     Strict,
     Lenient,
@@ -186,7 +191,7 @@ pub struct TrackExtraction {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ExistingTracks {
     Overwrite,
     Keep,

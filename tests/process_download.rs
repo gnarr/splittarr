@@ -21,16 +21,15 @@ use splittarr::application::ports::{
 };
 use splittarr::application::service::{MonitorService, ProcessingAdapters};
 use splittarr::application::split_cue_image::ExistingTracks;
-use splittarr::bootstrap::settings::DEFAULT_LEGACY_ENCODING_LABELS;
 use splittarr::domain::{
     CueSheetStatus, DownloadLifecycleState, FailedImportCandidate, Pregap, QueueSnapshot,
     SplitOutcome, TrackCleanupStatus, TrackedDownload,
 };
 
-use crate::common::audio::{write_file, Audio, AudioFormat};
+use crate::common::audio::{write_file, Audio, AudioFormat, WavHeader};
 use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
-use crate::common::splitter::{split_with_inputs, SplitterSettings};
-use crate::common::tracks::entries;
+use crate::common::splitter::{build_splitter, SplitterSettings};
+use crate::common::tracks::{assert_tracks, entries, ExpectedTrack};
 
 const DOWNLOAD_ID: &str = "download-1";
 
@@ -88,6 +87,10 @@ struct CountingSplitter {
 }
 
 impl CueSplitter for &CountingSplitter {
+    fn settings_key(&self) -> Option<String> {
+        build_splitter(&self.settings).unwrap().settings_key()
+    }
+
     async fn split_cue(
         &self,
         cue_path: &Path,
@@ -95,7 +98,9 @@ impl CueSplitter for &CountingSplitter {
         published: &[PathBuf],
     ) -> Result<SplitOutcome> {
         self.runs.set(self.runs.get() + 1);
-        split_with_inputs(cue_path, &self.settings, inputs, published).await
+        build_splitter(&self.settings)?
+            .split_cue(cue_path, inputs, published)
+            .await
     }
 }
 
@@ -136,7 +141,7 @@ impl Monitor {
             album_dir: self.album_dir.clone(),
             listed: Cell::new(true),
         };
-        let cue_reader = FilesystemCueReader::new(DEFAULT_LEGACY_ENCODING_LABELS)
+        let cue_reader = FilesystemCueReader::new(&self.splitter.settings.legacy_encodings)
             .expect("the default labels are valid");
         let service = MonitorService::new(
             &queue,
@@ -270,6 +275,119 @@ async fn a_track_cannot_overwrite_a_later_cues_source_or_its_alias() {
     monitor.run_cycles(&[true, false]).await;
     assert!(std::fs::read(&source).unwrap() == original);
     assert!(!alias.exists());
+}
+
+fn write_two_tracks(monitor: &Monitor, boundary: u64) {
+    CueSheet::album(vec![CueFile::wave(
+        "Album.wav",
+        vec![CueTrack::audio("One", 0), CueTrack::audio("Two", boundary)],
+    )])
+    .write(&monitor.path("Album.cue"));
+}
+
+async fn interrupted_split() -> (Monitor, PathBuf) {
+    let monitor = Monitor::new();
+    Audio::noise(AudioFormat::CD, 60, 1).write_wav(&monitor.path("Album.wav"), WavHeader::Pcm);
+    write_two_tracks(&monitor, 20);
+    let conflict = monitor.path("Artist - Album - 02 - Two.flac");
+    std::fs::create_dir(&conflict).unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert_eq!(
+        monitor.download().await.cue_sheets[0].status,
+        CueSheetStatus::Incomplete
+    );
+    std::fs::remove_dir(conflict).unwrap();
+    let first = monitor.path("Artist - Album - 01 - One.flac");
+    (monitor, first)
+}
+
+fn assert_imported_audio(monitor: &Monitor, audio: &Audio, boundary: u64) {
+    assert_tracks(
+        &monitor.album_dir,
+        &monitor.manual_imports.requests.borrow()[0].generated_tracks,
+        &[
+            ExpectedTrack::new("Artist - Album - 01 - One.flac", audio, 0..boundary),
+            ExpectedTrack::to_end("Artist - Album - 02 - Two.flac", audio, boundary),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn same_size_source_edit_invalidates_published_audio() {
+    let (monitor, _) = interrupted_split().await;
+    let replacement = Audio::noise(AudioFormat::CD, 60, 2);
+    replacement.write_wav(&monitor.path("Album.wav"), WavHeader::Pcm);
+    monitor.run_cycles(&[true]).await;
+    assert_imported_audio(&monitor, &replacement, 20);
+}
+
+#[tokio::test]
+async fn changed_cue_boundary_invalidates_published_audio() {
+    let (monitor, _) = interrupted_split().await;
+    write_two_tracks(&monitor, 30);
+    monitor.run_cycles(&[true]).await;
+    assert_imported_audio(&monitor, &Audio::noise(AudioFormat::CD, 60, 1), 30);
+}
+
+#[tokio::test]
+async fn changed_settings_with_the_same_names_respect_no_overwrite() {
+    let (mut monitor, first) = interrupted_split().await;
+    let previous = std::fs::read(&first).unwrap();
+    monitor.splitter.settings.existing_tracks = ExistingTracks::Keep;
+    monitor.run_cycles(&[true, true]).await;
+    let blocked = monitor.download().await;
+    assert_eq!(blocked.cue_sheets[0].status, CueSheetStatus::TracksExist);
+    assert!(Monitor::track_paths(&blocked).is_empty());
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+    assert!(std::fs::read(first).unwrap() == previous);
+}
+
+#[tokio::test]
+async fn resuming_a_completed_cue_after_removing_a_track_replaces_the_import_list() {
+    let (monitor, _) = interrupted_split().await;
+    monitor.run_cycles(&[true]).await;
+    monitor
+        .store
+        .mark_download_processing(DOWNLOAD_ID)
+        .await
+        .unwrap();
+    CueSheet::album(vec![CueFile::wave(
+        "Album.wav",
+        vec![CueTrack::audio("One", 0)],
+    )])
+    .write(&monitor.path("Album.cue"));
+    monitor.run_cycles(&[true]).await;
+    let paths = Monitor::track_paths(&monitor.download().await);
+    assert_eq!(
+        monitor.manual_imports.requests.borrow()[1].generated_tracks,
+        paths
+    );
+    assert_tracks(
+        &monitor.album_dir,
+        &paths,
+        &[ExpectedTrack::to_end(
+            "Artist - Album - 01 - One.flac",
+            &Audio::noise(AudioFormat::CD, 60, 1),
+            0,
+        )],
+    );
+}
+
+#[tokio::test]
+async fn renamed_tracks_replace_records_without_claiming_old_paths() {
+    let (mut monitor, first) = interrupted_split().await;
+    write_file(&first, b"unrelated replacement");
+    monitor.splitter.settings.naming = "%n - %t".into();
+    monitor.run_cycles(&[true]).await;
+    let expected = vec![monitor.path("01 - One.flac"), monitor.path("02 - Two.flac")];
+    assert_eq!(Monitor::track_paths(&monitor.download().await), expected);
+    assert_eq!(
+        monitor.manual_imports.requests.borrow()[0].generated_tracks,
+        expected
+    );
+    monitor.run_cycles(&[false]).await;
+    assert_eq!(std::fs::read(first).unwrap(), b"unrelated replacement");
+    assert!(expected.iter().all(|path| !path.exists()));
 }
 
 #[cfg(unix)]
@@ -614,7 +732,7 @@ async fn existing_track_warning_survives_retrying_another_cue() {
         DownloadLifecycleState::AwaitingImport
     );
     assert_eq!(recovered.last_error, None);
-    assert_eq!(monitor.splitter.runs.get(), 5);
+    assert_eq!(monitor.splitter.runs.get(), 6);
     assert_eq!(
         monitor.manual_imports.requests.borrow()[0]
             .generated_tracks

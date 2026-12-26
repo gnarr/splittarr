@@ -48,6 +48,13 @@ impl FilesystemCueReader {
         })
     }
 
+    pub(crate) fn encoding_names(&self) -> Vec<&'static str> {
+        self.legacy_encodings
+            .iter()
+            .map(|encoding| encoding.name())
+            .collect()
+    }
+
     pub fn read(&self, cue_path: &Path, strict: bool) -> Result<Cue> {
         Ok(self.decode(cue_path, strict)?.cue)
     }

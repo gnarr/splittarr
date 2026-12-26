@@ -32,6 +32,7 @@ pub struct ParsedCueTrack {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueSheet {
+    pub split_fingerprint: Option<String>,
     pub id: String,
     pub download_id: String,
     pub path: String,

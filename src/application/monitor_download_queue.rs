@@ -99,6 +99,7 @@ mod tests {
             "importFailed".into(),
         );
         download.cue_sheets = vec![crate::domain::CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: download_id.to_owned(),
             path: "/downloads/album/album.cue".into(),

@@ -103,6 +103,7 @@ mod tests {
     #[test]
     fn cleanup_resolves_legacy_relative_track_paths_from_cue_directory() {
         let cue_sheet = CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: "download-1".into(),
             path: "/downloads/album/album.cue".into(),
@@ -133,6 +134,7 @@ mod tests {
     #[test]
     fn cleanup_marks_missing_tracks_without_error() {
         let cues = [CueSheet {
+            split_fingerprint: None,
             tracks: vec![GeneratedTrack {
                 partial_identity: None,
                 is_pregap: false,

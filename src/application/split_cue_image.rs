@@ -11,7 +11,7 @@ use crate::domain::{plan_split, Pregap, SplitOutcome, SplitStatus, TrackNaming};
 
 pub use crate::application::ports::ExistingTracks;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SplitSettings {
     pub naming: TrackNaming,
     pub existing_tracks: ExistingTracks,
@@ -40,6 +40,10 @@ impl<R, A, I> SplitCueImage<R, A, I> {
 impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
     for SplitCueImage<R, A, I>
 {
+    fn settings_key(&self) -> Option<String> {
+        serde_json::to_string(&self.settings).ok()
+    }
+
     async fn split_cue(
         &self,
         cue_path: &Path,
