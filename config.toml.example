@@ -31,7 +31,7 @@ manual_import_enabled = true
 strict = false
 legacy_encodings = ["windows-1251", "windows-1250"]
 
-[shnsplit]
-path = "shnsplit"
+[splitter]
 overwrite = true
 format = "%p - %a - %n - %t"
+pregap = "discard"
