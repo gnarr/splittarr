@@ -25,12 +25,12 @@ pub(crate) fn open_flac_stream(path: &Path) -> io::Result<Option<impl Read + Sen
     }
     let stream_info = read_stream_info(&mut file)?;
     let frames_start = file.stream_position()?;
-    let frames_end = end_before_trailing_tags(&mut file, frames_start)?;
-    file.seek(SeekFrom::Start(frames_start))?;
 
     let mut header = STREAM_MARKER.to_vec();
     header.extend_from_slice(&[LAST_BLOCK | STREAMINFO, 0, 0, STREAMINFO_BYTES as u8]);
     header.extend_from_slice(&stream_info);
+    let frames_end = end_before_trailing_tags(&mut file, frames_start, &header)?;
+    file.seek(SeekFrom::Start(frames_start))?;
     Ok(Some(
         Cursor::new(header).chain(file.take(frames_end - frames_start)),
     ))
@@ -89,12 +89,55 @@ fn read_stream_info(file: &mut BufReader<File>) -> io::Result<[u8; STREAMINFO_BY
     })
 }
 
-fn end_before_trailing_tags(file: &mut BufReader<File>, frames_start: u64) -> io::Result<u64> {
-    let mut end = file.get_ref().metadata()?.len().max(frames_start);
-    while let Some(tag_start) = trailing_tag_start(file, end)?.filter(|at| *at >= frames_start) {
+fn end_before_trailing_tags(
+    file: &mut BufReader<File>,
+    frames_start: u64,
+    header: &[u8],
+) -> io::Result<u64> {
+    let eof = file.get_ref().metadata()?.len().max(frames_start);
+    let mut end = eof;
+    while let Some(tag_start) = trailing_tag_start(file, end)?.filter(|at| *at > frames_start) {
+        if ends_with_frame(file, frames_start, tag_start, header)? {
+            return Ok(tag_start);
+        }
         end = tag_start;
     }
-    Ok(end)
+    Ok(eof)
+}
+
+// A tag signature can be PCM data. Only cut immediately after a complete, CRC-checked frame.
+fn ends_with_frame(
+    file: &mut BufReader<File>,
+    start: u64,
+    end: u64,
+    header: &[u8],
+) -> io::Result<bool> {
+    let mut header = header.to_vec();
+    let info = &mut header[8..];
+    let max_size = u32::from_be_bytes([0, info[7], info[8], info[9]]);
+    let limit = if max_size == 0 { 0xff_ffff } else { max_size };
+    let len = (end - start).min(u64::from(limit));
+    file.seek(SeekFrom::Start(end - len))?;
+    let mut tail = vec![0; len as usize];
+    file.read_exact(&mut tail)?;
+
+    // The isolated frame can be shorter than the stream's normal block size.
+    // Clear the 36-bit total sample count so the decoder accepts a short final block.
+    info[13] &= 0xf0;
+    info[14..18].fill(0);
+    for (offset, sync) in tail.windows(2).enumerate().rev() {
+        if !matches!(sync, [0xff, 0xf8 | 0xf9]) {
+            continue;
+        }
+        let mut remaining = &tail[offset..];
+        let stream = header.as_slice().chain(&mut remaining);
+        if let Ok(mut reader) = flac_codec::decode::FlacSampleReader::new(stream) {
+            if reader.fill_buf().is_ok_and(|samples| !samples.is_empty()) && remaining.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn trailing_tag_start(file: &mut BufReader<File>, end: u64) -> io::Result<Option<u64>> {

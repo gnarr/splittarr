@@ -332,6 +332,32 @@ async fn a_flac_without_stream_info_fails_the_split() {
 }
 
 #[tokio::test]
+async fn preserves_an_id3_signature_inside_the_last_flac_frame() {
+    let album = Album::new();
+    let image = album.path("image.flac");
+    let mut audio = Audio::noise(
+        AudioFormat {
+            channels: 1,
+            ..AudioFormat::CD
+        },
+        LENGTH,
+        31,
+    );
+    // A verbatim mono frame ends with big-endian samples and a two-byte CRC.
+    let start = audio.samples.len() - 63;
+    audio.samples[start..start + 2].copy_from_slice(&[0x5441, 0x4700]);
+    audio.write_flac(&image);
+    let bytes = fs::read(&image).unwrap();
+    assert!(bytes[bytes.len() - 128..].starts_with(b"TAG"));
+    three_tracks("image.flac").write(&album.path("image.cue"));
+
+    let outcome = split(&album.path("image.cue"), &SplitterSettings::default())
+        .await
+        .unwrap();
+    assert_split(&outcome, album.dir(), &three_expected_tracks(&audio));
+}
+
+#[tokio::test]
 async fn splits_a_flac_with_an_id3v1_tag_at_the_end() {
     split_flac_rewritten_by(|flac| [flac, id3v1_tag()].concat()).await;
 }
