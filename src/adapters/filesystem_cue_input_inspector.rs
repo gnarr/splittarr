@@ -259,7 +259,7 @@ fn content_digest(path: &Path) -> Option<String> {
 }
 
 // One file under two names (a case-insensitive file system, a hard link) shares its device and inode.
-fn is_same_file(first: &Path, second: &Path) -> bool {
+pub(super) fn is_same_file(first: &Path, second: &Path) -> bool {
     let (Ok(first_metadata), Ok(second_metadata)) = (fs::metadata(first), fs::metadata(second))
     else {
         return false;

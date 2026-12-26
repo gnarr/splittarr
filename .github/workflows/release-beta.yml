@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: release-beta
-  cancel-in-progress: false
+  queue: max
 
 env:
   DOCKERHUB_IMAGE: gnarr/splittarr
@@ -138,6 +138,17 @@ jobs:
           path: ${{ runner.temp }}/digests
           merge-multiple: true
 
+      - name: Check branch head
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if head_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)"; then
+            echo "sha=$head_sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not verify branch head. Publishing only the beta tag."
+          fi
+
       - name: Extract Docker metadata
         id: docker_meta
         uses: docker/metadata-action@v6
@@ -149,7 +160,7 @@ jobs:
             latest=false
           tags: |
             type=raw,value=${{ needs.version.outputs.version }}
-            type=raw,value=dev
+            type=raw,value=dev,enable=${{ steps.branch.outputs.sha == github.sha }}
 
       - name: Create Docker manifests
         env:

@@ -1,7 +1,7 @@
 //! Reads FLAC and PCM WAV sources with symphonia and writes each planned track in its planned format.
 
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -14,6 +14,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
 
+use crate::adapters::filesystem_cue_input_inspector::is_same_file;
 use crate::adapters::flac_stream::open_flac_stream;
 use crate::application::ports::{AudioFiles, ExistingTracks, SourceCut, TrackExtraction};
 use crate::domain::{AudioEncoding, AudioFormat, PlannedTrack};
@@ -215,6 +216,16 @@ fn extract_tracks_sync(
                 error: Some(error),
             };
         }
+        if existing_tracks == ExistingTracks::Keep {
+            if let Err(err) = remove_partial_link(path, &named) {
+                let error = format!("failed to remove partial {}: {err}", path.display());
+                written.push(named);
+                return TrackExtraction {
+                    written,
+                    error: Some(error),
+                };
+            }
+        }
         *path = named;
     }
     TrackExtraction {
@@ -233,6 +244,14 @@ fn publish_track(partial: &Path, target: &Path, existing_tracks: ExistingTracks)
             path.persist_noclobber(target).map_err(|err| err.error)
         }
     }
+}
+
+// The Unix hard-link fallback of persist_noclobber can leave both names in place.
+fn remove_partial_link(partial: &Path, target: &Path) -> io::Result<()> {
+    if is_same_file(partial, target) && !partial.is_symlink() {
+        fs::remove_file(partial)?;
+    }
+    Ok(())
 }
 
 // The length of a track's name must not decide whether its partial file can be created.
@@ -352,7 +371,7 @@ fn interleave_at_native_depth(
     }
 }
 
-type TrackWriter = FlacSampleWriter<BufWriter<File>>;
+type TrackWriter = FlacSampleWriter<File>;
 
 fn start_track(
     file: File,
@@ -369,7 +388,7 @@ fn start_track(
     let interleaved_samples = (track.samples.end - track.samples.start) * u64::from(channels);
     let writer = match track_encoding {
         AudioEncoding::Flac => FlacSampleWriter::new(
-            BufWriter::new(file),
+            file,
             Options::best(),
             format.sample_rate,
             format.bits_per_sample,
@@ -397,8 +416,27 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{check_track_names, open_source, publish_track, ExistingTracks};
+    use super::{
+        check_track_names, open_source, publish_track, remove_partial_link, ExistingTracks,
+    };
     use crate::domain::AudioEncoding;
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_a_surviving_link_but_leaves_a_reused_partial_name_alone() {
+        let dir = tempdir().expect("temporary directory");
+        let target = dir.path().join("01.flac");
+        let partial = dir.path().join(".splittarr-1.partial");
+        fs::write(&target, b"track").expect("write track");
+        fs::hard_link(&target, &partial).expect("link partial");
+        remove_partial_link(&partial, &target).expect("unlink partial");
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&target).expect("read track"), b"track");
+
+        fs::write(&partial, b"other").expect("reuse name");
+        remove_partial_link(&partial, &target).expect("ignore replacement");
+        assert_eq!(fs::read(&partial).expect("read replacement"), b"other");
+    }
 
     #[test]
     fn keep_never_replaces_a_track_created_after_preflight() {

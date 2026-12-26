@@ -142,7 +142,9 @@ where
         append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         append_input_snapshot(&mut log, &snapshot);
 
+        // Legacy rejections predate fingerprints. A failed retry can retain stale publications.
         if cue_sheet.status == CueSheetStatus::Failed
+            && cue_sheet.split_fingerprint.is_none()
             && cue_sheet
                 .tracks
                 .iter()

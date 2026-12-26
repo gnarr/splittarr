@@ -155,10 +155,14 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
             .audio_files
             .extract_tracks(&cuts, cue_dir, self.settings.existing_tracks)
             .await;
+        let pregap = plan.has_pregap.then(|| targets[0].clone());
         Ok(match extraction.error {
-            Some(error) => failed(extraction.written, error),
+            Some(error) => SplitOutcome {
+                pregap: pregap.filter(|path| extraction.written.contains(path)),
+                ..failed(extraction.written, error)
+            },
             None => SplitOutcome {
-                pregap: plan.has_pregap.then(|| targets[0].clone()),
+                pregap,
                 status: SplitStatus::Split,
                 tracks: targets,
                 message: None,

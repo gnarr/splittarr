@@ -313,6 +313,37 @@ fn assert_imported_audio(monitor: &Monitor, audio: &Audio, boundary: u64) {
 }
 
 #[tokio::test]
+async fn a_stale_publication_does_not_make_a_failed_retry_terminal() {
+    let (monitor, first) = interrupted_split().await;
+    std::fs::remove_file(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    std::fs::remove_dir(first).unwrap();
+    monitor.run_cycles(&[true]).await;
+    assert_imported_audio(&monitor, &Audio::noise(AudioFormat::CD, 60, 1), 20);
+}
+
+#[tokio::test]
+async fn an_interrupted_split_marks_only_the_published_pregap() {
+    let mut monitor = Monitor::new();
+    monitor.splitter.settings.pregap = Pregap::Keep;
+    album(&monitor, 33);
+    std::fs::create_dir(monitor.path("Artist - Album - 01 - One.flac")).unwrap();
+    monitor.run_cycles(&[true]).await;
+
+    let download = monitor.download().await;
+    let cue = &download.cue_sheets[0];
+    assert_eq!(cue.status, CueSheetStatus::Incomplete);
+    let pregap = monitor.path("Artist - Album - 00 - pregap.flac");
+    assert!(pregap.is_file());
+    for track in &cue.tracks {
+        assert_eq!(track.is_pregap, Path::new(&track.path) == pregap);
+    }
+}
+
+#[tokio::test]
 async fn same_size_source_edit_invalidates_published_audio() {
     let (monitor, _) = interrupted_split().await;
     let replacement = Audio::noise(AudioFormat::CD, 60, 2);
