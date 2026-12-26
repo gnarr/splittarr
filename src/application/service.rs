@@ -255,7 +255,11 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
-        async fn split_cue(&self, _cue_path: &Path) -> anyhow::Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            _cue_path: &Path,
+            _inputs: &[PathBuf],
+        ) -> anyhow::Result<SplitOutcome> {
             fs::write(&self.output_track, b"track").unwrap();
             Ok(SplitOutcome {
                 pregap: None,
@@ -410,7 +414,11 @@ FILE "album.flac" WAVE
     }
 
     impl CueSplitter for RejectingSplitter {
-        async fn split_cue(&self, _cue_path: &Path) -> anyhow::Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            _cue_path: &Path,
+            _inputs: &[PathBuf],
+        ) -> anyhow::Result<SplitOutcome> {
             *self.calls.lock().unwrap() += 1;
             for track in &self.written {
                 fs::write(track, b"track").unwrap();

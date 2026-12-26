@@ -799,7 +799,7 @@ async fn refuses_a_track_name_that_is_another_name_of_the_source() {
     assert_eq!(
         outcome.message,
         Some(format!(
-            "track {} would be written over audio the cue is cut from",
+            "track {} would be written over audio referenced by a cue",
             track.display()
         ))
     );
@@ -831,7 +831,7 @@ async fn refuses_a_track_named_like_the_second_audio_file_of_the_cue() {
     assert_eq!(
         outcome.message,
         Some(format!(
-            "track {} would be written over audio the cue is cut from",
+            "track {} would be written over audio referenced by a cue",
             second.display()
         ))
     );

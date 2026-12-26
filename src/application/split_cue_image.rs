@@ -40,7 +40,11 @@ impl<R, A, I> SplitCueImage<R, A, I> {
 impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
     for SplitCueImage<R, A, I>
 {
-    async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+    async fn split_cue(
+        &self,
+        cue_path: &Path,
+        download_inputs: &[PathBuf],
+    ) -> Result<SplitOutcome> {
         let cue = self
             .cue_reader
             .read_cue(cue_path, self.settings.parsing)
@@ -94,12 +98,12 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
             .collect();
 
         for target in &targets {
-            for source in &sources {
-                if self.inspector.is_same_file(target, source).await? {
+            for source in sources.iter().chain(download_inputs) {
+                if target == source || self.inspector.is_same_file(target, source).await? {
                     return Ok(failed(
                         Vec::new(),
                         format!(
-                            "track {} would be written over audio the cue is cut from",
+                            "track {} would be written over audio referenced by a cue",
                             target.display()
                         ),
                     ));
@@ -295,7 +299,7 @@ mod tests {
                 pregap: Pregap::Discard,
             },
         )
-        .split_cue(&dir.join("album.cue"))
+        .split_cue(&dir.join("album.cue"), &[])
         .await
         .expect("the split runs")
     }
@@ -454,7 +458,7 @@ mod tests {
                 .message
                 .as_deref()
                 .unwrap_or_default()
-                .contains("would be written over audio the cue is cut from"),
+                .contains("would be written over audio referenced by a cue"),
             "{outcome:?}"
         );
         assert!(audio_files.extractions.borrow().is_empty());

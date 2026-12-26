@@ -116,10 +116,11 @@ where
     let mut pregaps = Vec::new();
     let mut cue_hints = Vec::new();
 
+    // Discover every source before the first CUE can publish tracks over a later one.
+    let mut inputs = Vec::new();
+    let mut cues = Vec::new();
     for cue_path in scan.cue_files {
         cue_hints.push(inspector.cue_metadata_hint(&cue_path).await?);
-        append_log_line(&mut log, "");
-        append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         let cue_sheet = store
             .get_or_create_cue_sheet(&download.download_id, &cue_path)
             .await?;
@@ -131,6 +132,13 @@ where
             &cue_path,
         )
         .await?;
+        inputs.extend(snapshot.audio_inputs.iter().map(|input| input.path.clone()));
+        cues.push((cue_path, cue_sheet, snapshot));
+    }
+
+    for (cue_path, cue_sheet, snapshot) in cues {
+        append_log_line(&mut log, "");
+        append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         append_input_snapshot(&mut log, &snapshot);
 
         if cue_sheet.status.is_terminal_success() {
@@ -176,7 +184,7 @@ where
 
         if cue_sheet.status == CueSheetStatus::Failed && !cue_sheet.tracks.is_empty() {
             if let Err(err) =
-                clear_retry_partials(store, inspector, cleanup, &cue_sheet, &snapshot).await
+                clear_retry_partials(store, inspector, cleanup, &cue_sheet, &inputs).await
             {
                 let message = format!(
                     "{}: failed to clean up partial tracks: {err:#}",
@@ -189,7 +197,7 @@ where
             }
         }
 
-        match splitter.split_cue(&cue_path).await {
+        match splitter.split_cue(&cue_path, &inputs).await {
             Ok(result) => match result.status {
                 SplitStatus::Failed => {
                     let message = result
@@ -420,7 +428,7 @@ async fn clear_retry_partials(
     inspector: &impl CueInputInspector,
     cleanup: &impl TrackCleanup,
     cue: &CueSheet,
-    snapshot: &CueInputSnapshot,
+    inputs: &[PathBuf],
 ) -> Result<()> {
     let mut cleared = Vec::new();
     let mut retry = cue.clone();
@@ -433,9 +441,9 @@ async fn clear_retry_partials(
             continue;
         }
         // A changed CUE may now use an old partial as input. Relinquish ownership.
-        for input in &snapshot.audio_inputs {
+        for input in inputs {
             if inspector
-                .is_same_file(Path::new(&track.path), &input.path)
+                .is_same_file(Path::new(&track.path), input)
                 .await?
             {
                 cleared.push(track.id);
@@ -779,7 +787,7 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
-        async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+        async fn split_cue(&self, cue_path: &Path, _inputs: &[PathBuf]) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
                 pregap: None,
@@ -796,7 +804,7 @@ mod tests {
     }
 
     impl CueSplitter for RejectingSplitter {
-        async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+        async fn split_cue(&self, cue_path: &Path, _inputs: &[PathBuf]) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
                 pregap: None,

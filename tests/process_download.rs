@@ -29,7 +29,7 @@ use splittarr::domain::{
 
 use crate::common::audio::{write_file, Audio, AudioFormat};
 use crate::common::cue_sheet::{CueFile, CueSheet, CueTrack};
-use crate::common::splitter::{split, SplitterSettings};
+use crate::common::splitter::{split_with_inputs, SplitterSettings};
 use crate::common::tracks::entries;
 
 const DOWNLOAD_ID: &str = "download-1";
@@ -88,9 +88,9 @@ struct CountingSplitter {
 }
 
 impl CueSplitter for &CountingSplitter {
-    async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+    async fn split_cue(&self, cue_path: &Path, inputs: &[PathBuf]) -> Result<SplitOutcome> {
         self.runs.set(self.runs.get() + 1);
-        split(cue_path, &self.settings).await
+        split_with_inputs(cue_path, &self.settings, inputs).await
     }
 }
 
@@ -236,6 +236,35 @@ async fn a_split_album_is_handed_to_manual_import_and_cleaned_up_once_it_leaves_
     );
     assert!(tracks.iter().all(|track| !track.exists()));
     assert_eq!(entries(&monitor.album_dir), ["Album.cue", "Album.flac"]);
+}
+
+#[tokio::test]
+async fn a_track_cannot_overwrite_a_later_cues_source_or_its_alias() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+    let source = monitor.path("Artist - Album - 02 - Two.flac");
+    Audio::noise(AudioFormat::CD, 75, 3).write_flac(&source);
+    let alias = monitor.path("Artist - Album - 01 - One.flac");
+    std::fs::hard_link(&source, &alias).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    CueSheet::album(vec![CueFile::wave(
+        "Artist - Album - 02 - Two.flac",
+        vec![CueTrack::audio("Other", 0)],
+    )])
+    .write(&monitor.path("Other.cue"));
+
+    monitor.run_cycles(&[true]).await;
+    assert!(std::fs::read(&alias).unwrap() == original);
+    assert!(std::fs::read(&source).unwrap() == original);
+    assert_eq!(
+        monitor.download().await.lifecycle_state,
+        DownloadLifecycleState::Failed
+    );
+    assert!(!monitor.path("Artist - Album - 03 - Three.flac").exists());
+    std::fs::remove_file(&alias).unwrap();
+    monitor.run_cycles(&[true, false]).await;
+    assert!(std::fs::read(&source).unwrap() == original);
+    assert!(!alias.exists());
 }
 
 #[tokio::test]
