@@ -634,6 +634,28 @@ impl DownloadStore for SqliteDownloadStore {
         .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
     }
 
+    async fn forget_partials(&self, cue: &CueSheet, ids: &[String]) -> Result<()> {
+        let store = self.clone();
+        let cue_id = cue.id.clone();
+        let download_id = cue.download_id.clone();
+        let ids = ids.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = store.connect()?;
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute(
+                    "DELETE FROM tracks WHERE id = ? AND cue_file_id = ? AND download_id = ?
+                     AND path GLOB '*.partial'",
+                    params![id, cue_id, download_id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
+    }
+
     async fn record_track_cleanup(
         &self,
         download_id: &str,

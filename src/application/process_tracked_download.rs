@@ -4,11 +4,11 @@ use anyhow::{anyhow, Result};
 
 use crate::application::ports::{
     CueInputInspector, CueInputSnapshot, CueScanner, CueSplitter, DownloadLog, DownloadStore,
-    ManualImportRequest, ManualImportResult, ManualImportTrigger,
+    ManualImportRequest, ManualImportResult, ManualImportTrigger, TrackCleanup,
 };
 use crate::domain::{
     CueSheet, CueSheetStatus, FailedImportCandidate, InputFileKind, RecordedTrack, SplitOutcome,
-    SplitStatus, TrackedDownload,
+    SplitStatus, TrackCleanupStatus, TrackedDownload,
 };
 
 pub async fn register_failed_imports<S: DownloadStore>(
@@ -49,11 +49,13 @@ fn is_published(path: &Path) -> bool {
         .is_none_or(|extension| extension != "partial")
 }
 
-pub async fn process_tracked_download<S, C, I, P, M, L>(
+#[allow(clippy::too_many_arguments)]
+pub async fn process_tracked_download<S, C, I, P, M, L, X>(
     store: &S,
     scanner: &C,
     inspector: &I,
     splitter: &P,
+    cleanup: &X,
     manual_import: &M,
     download_log: &L,
     download: TrackedDownload,
@@ -63,6 +65,7 @@ where
     C: CueScanner,
     I: CueInputInspector,
     P: CueSplitter,
+    X: TrackCleanup,
     M: ManualImportTrigger,
     L: DownloadLog,
 {
@@ -178,6 +181,21 @@ where
                 cue_sheet.message.as_deref().unwrap_or("split rejected")
             ));
             continue;
+        }
+
+        if cue_sheet.status == CueSheetStatus::Failed && !cue_sheet.tracks.is_empty() {
+            if let Err(err) =
+                clear_retry_partials(store, inspector, cleanup, &cue_sheet, &snapshot).await
+            {
+                let message = format!(
+                    "{}: failed to clean up partial tracks: {err:#}",
+                    cue_path.display()
+                );
+                append_log_line(&mut log, &message);
+                failures.push(message);
+                all_cues_complete = false;
+                continue;
+            }
         }
 
         match splitter.split_cue(&cue_path).await {
@@ -405,6 +423,55 @@ async fn write_log_best_effort<L: DownloadLog>(
     }
 }
 
+async fn clear_retry_partials(
+    store: &impl DownloadStore,
+    inspector: &impl CueInputInspector,
+    cleanup: &impl TrackCleanup,
+    cue: &CueSheet,
+    snapshot: &CueInputSnapshot,
+) -> Result<()> {
+    let mut cleared = Vec::new();
+    let mut retry = cue.clone();
+    'tracks: for track in std::mem::take(&mut retry.tracks) {
+        if matches!(
+            track.cleanup_status,
+            TrackCleanupStatus::Deleted | TrackCleanupStatus::Missing
+        ) {
+            cleared.push(track.id);
+            continue;
+        }
+        // A changed CUE may now use an old partial as input. Relinquish ownership.
+        for input in &snapshot.audio_inputs {
+            if inspector
+                .is_same_file(Path::new(&track.path), &input.path)
+                .await?
+            {
+                cleared.push(track.id);
+                continue 'tracks;
+            }
+        }
+        retry.tracks.push(track);
+    }
+    let outcomes = cleanup.cleanup_tracks(&[retry]).await?;
+    let mut failures = Vec::new();
+    for outcome in outcomes {
+        match outcome.status {
+            TrackCleanupStatus::Deleted | TrackCleanupStatus::Missing => {
+                cleared.push(outcome.track_id)
+            }
+            TrackCleanupStatus::DeleteFailed | TrackCleanupStatus::Pending => {
+                failures.push(outcome.message.unwrap_or(outcome.track_id))
+            }
+        }
+    }
+    store.forget_partials(cue, &cleared).await?;
+    if !failures.is_empty() {
+        return Err(anyhow!("{}", failures.join("; ")));
+    }
+    anyhow::ensure!(cleared.len() == cue.tracks.len(), "incomplete cleanup");
+    Ok(())
+}
+
 async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     store: &S,
     inspector: &I,
@@ -488,6 +555,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::process_tracked_download;
+    use crate::adapters::filesystem_cleanup::FilesystemTrackCleanup;
     use crate::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
     use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
     use crate::adapters::filesystem_cue_scanner::FilesystemCueScanner;
@@ -624,6 +692,10 @@ mod tests {
                 *self.last_error.lock().unwrap() = message.map(str::to_owned);
             }
             Ok(())
+        }
+
+        async fn forget_partials(&self, _cue: &CueSheet, _ids: &[String]) -> Result<()> {
+            unreachable!()
         }
 
         async fn record_track_cleanup(
@@ -818,6 +890,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -872,6 +945,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -942,6 +1016,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -1010,6 +1085,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -1079,6 +1155,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -1130,6 +1207,7 @@ mod tests {
             &scanner,
             &inspector,
             splitter,
+            &FilesystemTrackCleanup,
             manual_import,
             &FakeDownloadLog::default(),
             download,
@@ -1277,6 +1355,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,

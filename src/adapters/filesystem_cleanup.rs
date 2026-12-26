@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Result};
 
 use crate::application::ports::TrackCleanup;
-use crate::domain::{
-    CueSheet, GeneratedTrack, TrackCleanupOutcome, TrackCleanupStatus, TrackedDownload,
-};
+use crate::domain::{CueSheet, GeneratedTrack, TrackCleanupOutcome, TrackCleanupStatus};
 
 #[derive(Debug, Clone, Default)]
 pub struct FilesystemTrackCleanup;
@@ -18,24 +16,21 @@ impl FilesystemTrackCleanup {
 }
 
 impl TrackCleanup for FilesystemTrackCleanup {
-    async fn cleanup_download_tracks(
-        &self,
-        download: &TrackedDownload,
-    ) -> Result<Vec<TrackCleanupOutcome>> {
-        let download = download.clone();
-        tokio::task::spawn_blocking(move || cleanup_download_tracks(&download))
+    async fn cleanup_tracks(&self, cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
+        let cues = cues.to_vec();
+        tokio::task::spawn_blocking(move || cleanup_tracks(&cues))
             .await
             .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
     }
 }
 
-fn cleanup_download_tracks(download: &TrackedDownload) -> Result<Vec<TrackCleanupOutcome>> {
+fn cleanup_tracks(cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
     let mut outcomes = Vec::new();
 
-    for cue_sheet in &download.cue_sheets {
+    for cue_sheet in cues {
         for track in &cue_sheet.tracks {
             let path = cleanup_track_path(cue_sheet, track);
-            match fs::remove_file(&path) {
+            match remove_track(cue_sheet, track, &path) {
                 Ok(()) => outcomes.push(TrackCleanupOutcome {
                     track_id: track.id.clone(),
                     status: TrackCleanupStatus::Deleted,
@@ -60,9 +55,31 @@ fn cleanup_download_tracks(download: &TrackedDownload) -> Result<Vec<TrackCleanu
     Ok(outcomes)
 }
 
+fn remove_track(cue: &CueSheet, track: &GeneratedTrack, path: &Path) -> std::io::Result<()> {
+    if path.extension().is_some_and(|ext| ext == "partial") {
+        let position = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".splittarr-"))
+            .and_then(|name| name.strip_suffix(".partial"))
+            .and_then(|number| number.parse::<usize>().ok());
+        let metadata = fs::symlink_metadata(path)?;
+        if track.cue_sheet_id != cue.id
+            || track.download_id != cue.download_id
+            || path.parent() != Path::new(&cue.path).parent()
+            || position.unwrap_or_default() == 0
+            || !metadata.is_file()
+            || track.size_bytes != i64::try_from(metadata.len()).ok()
+        {
+            return Err(std::io::Error::other("not the recorded partial file"));
+        }
+    }
+    fs::remove_file(path)
+}
+
 fn cleanup_track_path(cue_sheet: &CueSheet, track: &GeneratedTrack) -> PathBuf {
     let path = PathBuf::from(&track.path);
-    if path.is_absolute() {
+    if path.is_absolute() || path.parent() == Path::new(&cue_sheet.path).parent() {
         return path;
     }
 
@@ -77,7 +94,7 @@ mod tests {
 
     use crate::domain::{CueSheet, CueSheetStatus, GeneratedTrack, TrackCleanupStatus};
 
-    use super::{cleanup_download_tracks, cleanup_track_path};
+    use super::{cleanup_track_path, cleanup_tracks};
 
     #[test]
     fn cleanup_resolves_legacy_relative_track_paths_from_cue_directory() {
@@ -110,47 +127,26 @@ mod tests {
 
     #[test]
     fn cleanup_marks_missing_tracks_without_error() {
-        let download = crate::domain::TrackedDownload {
-            download_id: "download-1".into(),
-            title: "Album".into(),
-            status: "completed".into(),
-            output_path: "/downloads/album".into(),
-            tracked_download_state: "importFailed".into(),
-            lifecycle_state: crate::domain::DownloadLifecycleState::CleaningUp,
-            created_at: String::new(),
-            updated_at: String::new(),
-            first_seen_at: None,
-            last_seen_in_queue_at: None,
-            processing_started_at: None,
-            processing_finished_at: None,
-            cleanup_started_at: None,
-            cleanup_finished_at: None,
-            completed_at: None,
-            input_files: Vec::new(),
-            cue_sheets: vec![CueSheet {
-                tracks: vec![GeneratedTrack {
-                    is_pregap: false,
-                    id: "track-1".into(),
-                    cue_sheet_id: "cue-1".into(),
-                    download_id: "download-1".into(),
-                    path: "/tmp/not-here.flac".into(),
-                    size_bytes: None,
-                    cleanup_status: TrackCleanupStatus::Pending,
-                    cleanup_message: None,
-                    deleted_at: None,
-                }],
-                id: "cue-1".into(),
-                path: "/tmp/album.cue".into(),
+        let cues = [CueSheet {
+            tracks: vec![GeneratedTrack {
+                is_pregap: false,
+                id: "track-1".into(),
+                cue_sheet_id: "cue-1".into(),
                 download_id: "download-1".into(),
-                status: CueSheetStatus::Split,
-                message: None,
-                updated_at: String::new(),
+                path: "/tmp/not-here.flac".into(),
+                size_bytes: None,
+                cleanup_status: TrackCleanupStatus::Pending,
+                cleanup_message: None,
+                deleted_at: None,
             }],
-            generated_track_count: 1,
-            last_error: None,
-        };
-
-        let outcomes = cleanup_download_tracks(&download).unwrap();
+            id: "cue-1".into(),
+            download_id: "download-1".into(),
+            path: "/tmp/album.cue".into(),
+            status: CueSheetStatus::Split,
+            message: None,
+            updated_at: String::new(),
+        }];
+        let outcomes = cleanup_tracks(&cues).unwrap();
         assert_eq!(outcomes[0].status, TrackCleanupStatus::Missing);
     }
 }

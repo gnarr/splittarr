@@ -84,6 +84,7 @@ pub trait DownloadStore {
         message: Option<&str>,
         tracks: &[RecordedTrack],
     ) -> Result<()>;
+    async fn forget_partials(&self, cue: &CueSheet, ids: &[String]) -> Result<()>;
     async fn record_track_cleanup(
         &self,
         download_id: &str,
@@ -375,10 +376,7 @@ impl DiscReleaseLookup for NoopDiscReleaseLookup {
 }
 
 pub trait TrackCleanup {
-    async fn cleanup_download_tracks(
-        &self,
-        download: &TrackedDownload,
-    ) -> Result<Vec<TrackCleanupOutcome>>;
+    async fn cleanup_tracks(&self, cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>>;
 }
 
 pub trait DownloadLog {

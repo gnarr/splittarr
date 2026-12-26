@@ -239,6 +239,75 @@ async fn a_split_album_is_handed_to_manual_import_and_cleaned_up_once_it_leaves_
 }
 
 #[tokio::test]
+async fn consecutive_failures_reuse_partial_names_and_replace_only_this_cues_records() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+    let source = monitor.path("Album.flac");
+    let whole = std::fs::read(&source).unwrap();
+    std::fs::write(&source, &whole[..whole.len() * 2 / 3]).unwrap();
+    let unrelated = monitor.path(".splittarr-1.partial");
+    let published = monitor.path("Existing.flac");
+    write_file(&unrelated, b"untracked");
+    write_file(&published, b"published");
+
+    monitor.run_cycles(&[true]).await;
+    let first = monitor.download().await;
+    let paths = Monitor::track_paths(&first);
+    assert_eq!(paths.len(), 2);
+    std::fs::remove_file(&paths[0]).unwrap();
+
+    monitor.run_cycles(&[true]).await;
+    let second = monitor.download().await;
+    assert_eq!(monitor.splitter.runs.get(), 2);
+    assert_eq!(second.lifecycle_state, DownloadLifecycleState::Failed);
+    assert_eq!(Monitor::track_paths(&second), paths);
+    assert!(paths.iter().all(|path| path.is_file()));
+    for track in &second.cue_sheets[0].tracks {
+        assert!(first.cue_sheets[0]
+            .tracks
+            .iter()
+            .all(|old| old.id != track.id));
+    }
+    assert!(monitor.manual_imports.requests.borrow().is_empty());
+
+    std::fs::write(&source, whole).unwrap();
+    monitor.run_cycles(&[true]).await;
+    let recovered = monitor.download().await;
+    assert_eq!(
+        recovered.lifecycle_state,
+        DownloadLifecycleState::AwaitingImport
+    );
+    assert_eq!(Monitor::track_paths(&recovered).len(), 3);
+    assert!(paths.iter().all(|path| !path.exists()));
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"untracked");
+    assert_eq!(std::fs::read(published).unwrap(), b"published");
+}
+
+#[tokio::test]
+async fn changed_partial_blocks_retry_but_removed_siblings_are_forgotten() {
+    let monitor = Monitor::new();
+    album(&monitor, 0);
+    let source = monitor.path("Album.flac");
+    let whole = std::fs::read(&source).unwrap();
+    std::fs::write(&source, &whole[..whole.len() * 2 / 3]).unwrap();
+    monitor.run_cycles(&[true]).await;
+    let paths = Monitor::track_paths(&monitor.download().await);
+    std::fs::write(&paths[0], b"replacement").unwrap();
+
+    monitor.run_cycles(&[true]).await;
+    let failed = monitor.download().await;
+    assert_eq!(failed.lifecycle_state, DownloadLifecycleState::Failed);
+    assert_eq!(monitor.splitter.runs.get(), 1);
+    assert_eq!(Monitor::track_paths(&failed), paths[..1]);
+    assert!(failed
+        .last_error
+        .unwrap()
+        .contains("not the recorded partial"));
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), b"replacement");
+    assert!(!paths[1].exists());
+}
+
+#[tokio::test]
 async fn partial_files_allow_retry_and_are_only_used_for_cleanup() {
     let mut monitor = Monitor::new();
     album(&monitor, 0);

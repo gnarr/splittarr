@@ -128,6 +128,7 @@ where
                 &self.cue_scanner,
                 &self.cue_input_inspector,
                 &self.cue_splitter,
+                &self.track_cleanup,
                 &self.manual_import,
                 &self.download_log,
                 download.clone(),
@@ -268,12 +269,11 @@ mod tests {
     struct FakeCleanup;
 
     impl TrackCleanup for FakeCleanup {
-        async fn cleanup_download_tracks(
+        async fn cleanup_tracks(
             &self,
-            download: &crate::domain::TrackedDownload,
+            cues: &[crate::domain::CueSheet],
         ) -> anyhow::Result<Vec<TrackCleanupOutcome>> {
-            Ok(download
-                .cue_sheets
+            Ok(cues
                 .iter()
                 .flat_map(|cue| cue.tracks.iter())
                 .map(|track| TrackCleanupOutcome {
