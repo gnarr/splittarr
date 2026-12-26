@@ -132,6 +132,7 @@ fn cue_metadata_hint_sync(cue_reader: &FilesystemCueReader, cue_path: &Path) -> 
         .files
         .iter()
         .flat_map(|file| file.tracks.iter())
+        .filter(|track| track.format.eq_ignore_ascii_case("AUDIO"))
         .map(|track| CueTrackHint {
             number: track.no.clone(),
             title: track.title.clone(),
@@ -146,7 +147,7 @@ fn cue_metadata_hint_sync(cue_reader: &FilesystemCueReader, cue_path: &Path) -> 
         catalog: cue.catalog,
         disc_id: cue_comment_value(&cue.comments, "DISCID").map(str::to_owned),
         comments: cue.comments,
-        track_count: cue.files.iter().map(|file| file.tracks.len()).sum(),
+        track_count: tracks.len(),
         tracks,
     }
 }
@@ -274,6 +275,33 @@ mod tests {
 
     fn inspector() -> FilesystemCueInputInspector {
         FilesystemCueInputInspector::new(FilesystemCueReader::default())
+    }
+
+    #[tokio::test]
+    async fn lidarr_hints_only_count_and_list_audio_tracks() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mixed.cue");
+        fs::write(
+            &path,
+            r#"FILE "mixed.wav" WAVE
+  TRACK 01 MODE1/2352
+    TITLE "Data"
+    INDEX 01 00:00:00
+  TRACK 02 audio
+    TITLE "Music"
+    INDEX 01 00:01:00
+FILE "extras.bin" BINARY
+  TRACK 03 MODE1/2352
+    INDEX 01 00:00:00
+"#,
+        )
+        .unwrap();
+
+        let hint = inspector().cue_metadata_hint(&path).await.unwrap();
+        assert_eq!(hint.track_count, 1);
+        assert_eq!(hint.tracks.len(), 1);
+        assert_eq!(hint.tracks[0].number, "02");
+        assert_eq!(hint.tracks[0].title.as_deref(), Some("Music"));
     }
 
     #[tokio::test]
