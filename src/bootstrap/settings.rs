@@ -6,6 +6,12 @@ use directories::ProjectDirs;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::application::ports::CueParsing;
+use crate::application::split_cue_image::{ExistingTracks, SplitSettings};
+use crate::domain::{Pregap, TrackNamingError};
+
+pub const DEFAULT_LEGACY_ENCODING_LABELS: &[&str] = &["windows-1251", "windows-1250"];
+
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
 pub struct Cli {
@@ -29,10 +35,17 @@ pub struct LidarrSettings {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct ShnsplitSettings {
-    pub path: PathBuf,
+pub struct SplitterSettings {
     pub overwrite: bool,
     pub format: String,
+    pub pregap: PregapSetting,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PregapSetting {
+    Discard,
+    Keep,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -70,7 +83,7 @@ pub struct Settings {
     pub musicbrainz: MusicBrainzSettings,
     pub cue: CueSettings,
     pub lidarr: LidarrSettings,
-    pub shnsplit: ShnsplitSettings,
+    pub splitter: SplitterSettings,
 }
 
 #[derive(Debug, Error)]
@@ -85,6 +98,8 @@ pub enum SettingsError {
     InvalidGnudbServer(String),
     #[error("musicbrainz.base_url must be an HTTP(S) base URL: {0}")]
     InvalidMusicBrainzBaseUrl(String),
+    #[error("the [shnsplit] settings (SPLITTARR_SHNSPLIT__*) were replaced by [splitter] (SPLITTARR_SPLITTER__*): rename overwrite and format, and remove path")]
+    ShnsplitSettingsReplaced,
 }
 
 impl Settings {
@@ -118,14 +133,14 @@ impl Settings {
             .set_default("cue.strict", false)?
             .set_default(
                 "cue.legacy_encodings",
-                crate::cue_file::DEFAULT_LEGACY_ENCODING_LABELS.to_vec(),
+                DEFAULT_LEGACY_ENCODING_LABELS.to_vec(),
             )?
             .set_default("lidarr.queue_page_size", 100)?
             .set_default("lidarr.queue_max_pages", 100)?
             .set_default("lidarr.manual_import_enabled", true)?
-            .set_default("shnsplit.path", "shnsplit")?
-            .set_default("shnsplit.overwrite", true)?
-            .set_default("shnsplit.format", "%p - %a - %n - %t")?
+            .set_default("splitter.overwrite", true)?
+            .set_default("splitter.format", "%p - %a - %n - %t")?
+            .set_default("splitter.pregap", "discard")?
             .add_source(File::with_name("config.toml").required(false))
             .add_source(File::with_name("/config/config.toml").required(false));
 
@@ -148,6 +163,9 @@ impl Settings {
             )
             .build()?;
 
+        if config.get::<config::Value>("shnsplit").is_ok() {
+            return Err(SettingsError::ShnsplitSettingsReplaced);
+        }
         let mut settings = config.try_deserialize::<Settings>()?;
         settings.cue.legacy_encodings = settings
             .cue
@@ -164,6 +182,26 @@ impl Settings {
         }
 
         Ok(settings)
+    }
+
+    pub fn split_settings(&self) -> Result<SplitSettings, TrackNamingError> {
+        Ok(SplitSettings {
+            naming: self.splitter.format.parse()?,
+            existing_tracks: if self.splitter.overwrite {
+                ExistingTracks::Overwrite
+            } else {
+                ExistingTracks::Keep
+            },
+            parsing: if self.cue.strict {
+                CueParsing::Strict
+            } else {
+                CueParsing::Lenient
+            },
+            pregap: match self.splitter.pregap {
+                PregapSetting::Discard => Pregap::Discard,
+                PregapSetting::Keep => Pregap::Keep,
+            },
+        })
     }
 }
 
@@ -242,6 +280,9 @@ api_key = "secret"
             Settings::load_with_paths(Some(config_path), tmp.path().join("default"), None).unwrap();
 
         assert!(settings.logging.download_log_enabled);
+        assert!(settings.splitter.overwrite);
+        assert_eq!(settings.splitter.format, "%p - %a - %n - %t");
+        assert_eq!(settings.splitter.pregap, PregapSetting::Discard);
     }
 
     #[test]
@@ -284,10 +325,10 @@ add_missing_release_group_enabled = true
 strict = true
 legacy_encodings = ["windows-1250", "iso-8859-2"]
 
-[shnsplit]
-path = "/usr/bin/shnsplit"
+[splitter]
 overwrite = false
 format = "%n - %t"
+pregap = "keep"
 "#,
         )
         .unwrap();
@@ -315,8 +356,9 @@ format = "%n - %t"
         assert_eq!(settings.lidarr.queue_page_size, 25);
         assert_eq!(settings.lidarr.queue_max_pages, 20);
         assert!(settings.lidarr.manual_import_enabled);
-        assert_eq!(settings.shnsplit.path, PathBuf::from("/usr/bin/shnsplit"));
-        assert!(!settings.shnsplit.overwrite);
+        assert!(!settings.splitter.overwrite);
+        assert_eq!(settings.splitter.format, "%n - %t");
+        assert_eq!(settings.splitter.pregap, PregapSetting::Keep);
     }
 
     #[test]
@@ -353,6 +395,7 @@ api_key = "file-secret"
         );
         std::env::set_var("SPLITTARR_SERVER__BIND_ADDRESS", "0.0.0.0:1234");
         std::env::set_var("SPLITTARR_CUE__LEGACY_ENCODINGS", "windows-1250,iso-8859-2");
+        std::env::set_var("SPLITTARR_SPLITTER__PREGAP", "keep");
 
         let settings =
             Settings::load_with_paths(Some(config_path), tmp.path().join("default"), None).unwrap();
@@ -370,8 +413,10 @@ api_key = "file-secret"
         std::env::remove_var("SPLITTARR_MUSICBRAINZ__ADD_MISSING_RELEASE_GROUP_ENABLED");
         std::env::remove_var("SPLITTARR_SERVER__BIND_ADDRESS");
         std::env::remove_var("SPLITTARR_CUE__LEGACY_ENCODINGS");
+        std::env::remove_var("SPLITTARR_SPLITTER__PREGAP");
 
         assert_eq!(settings.check_frequency_seconds, 9);
+        assert_eq!(settings.splitter.pregap, PregapSetting::Keep);
         assert_eq!(settings.lidarr.url, "http://from-env");
         assert_eq!(settings.lidarr.api_key, "file-secret");
         assert!(settings.lidarr.manual_import_enabled);
@@ -387,6 +432,128 @@ api_key = "file-secret"
         assert_eq!(
             settings.cue.legacy_encodings,
             ["windows-1250", "iso-8859-2"]
+        );
+    }
+
+    #[test]
+    fn settings_left_under_the_replaced_shnsplit_section_stop_the_load() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        clear_test_env();
+        let tmp = tempdir().unwrap();
+        let with_old_section = tmp.path().join("old.toml");
+        let current = tmp.path().join("current.toml");
+        let lidarr = "[lidarr]\nurl = \"http://lidarr\"\napi_key = \"secret\"\n";
+        fs::write(
+            &with_old_section,
+            format!("{lidarr}\n[shnsplit]\nformat = \"%n - %t\"\n"),
+        )
+        .unwrap();
+        fs::write(&current, lidarr).unwrap();
+
+        let from_file =
+            Settings::load_with_paths(Some(with_old_section), tmp.path().join("default"), None)
+                .unwrap_err();
+        std::env::set_var("SPLITTARR_SHNSPLIT__OVERWRITE", "false");
+        let from_environment =
+            Settings::load_with_paths(Some(current.clone()), tmp.path().join("default"), None);
+        std::env::remove_var("SPLITTARR_SHNSPLIT__OVERWRITE");
+        let without = Settings::load_with_paths(Some(current), tmp.path().join("default"), None);
+
+        assert!(matches!(from_file, SettingsError::ShnsplitSettingsReplaced));
+        assert!(from_file.to_string().contains("[splitter]"));
+        assert!(matches!(
+            from_environment,
+            Err(SettingsError::ShnsplitSettingsReplaced)
+        ));
+        assert!(without.is_ok());
+    }
+
+    #[test]
+    fn a_scalar_left_under_the_replaced_shnsplit_key_stops_the_load() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        clear_test_env();
+        let tmp = tempdir().unwrap();
+        let with_old_scalar = tmp.path().join("scalar.toml");
+        fs::write(
+            &with_old_scalar,
+            "shnsplit = \"shnsplit\"\n[lidarr]\nurl = \"http://lidarr\"\napi_key = \"secret\"\n",
+        )
+        .unwrap();
+
+        let loaded =
+            Settings::load_with_paths(Some(with_old_scalar), tmp.path().join("default"), None);
+
+        assert!(
+            matches!(loaded, Err(SettingsError::ShnsplitSettingsReplaced)),
+            "{loaded:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_pregap_setting_stops_the_load() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        clear_test_env();
+        let tmp = tempdir().unwrap();
+        let config_path = tmp.path().join("splittarr.toml");
+        fs::write(
+            &config_path,
+            "[lidarr]\nurl = \"http://lidarr\"\napi_key = \"secret\"\n\n[splitter]\npregap = \"append\"\n",
+        )
+        .unwrap();
+
+        let err = Settings::load_with_paths(Some(config_path), tmp.path().join("default"), None)
+            .unwrap_err();
+
+        assert!(matches!(err, SettingsError::Config(_)), "{err}");
+        assert!(err.to_string().contains("append"), "{err}");
+    }
+
+    fn load_with_splitting(cue_and_splitter: &str) -> Settings {
+        let _guard = ENV_LOCK.lock().unwrap();
+        clear_test_env();
+        let tmp = tempdir().unwrap();
+        let config_path = tmp.path().join("splittarr.toml");
+        fs::write(
+            &config_path,
+            format!("[lidarr]\nurl = \"http://lidarr\"\napi_key = \"secret\"\n{cue_and_splitter}"),
+        )
+        .unwrap();
+        Settings::load_with_paths(Some(config_path), tmp.path().join("default"), None).unwrap()
+    }
+
+    #[test]
+    fn every_splitting_setting_reaches_the_splitter() {
+        let one_way = load_with_splitting(
+            "[cue]\nstrict = false\n[splitter]\noverwrite = true\nformat = \"%n\"\npregap = \"discard\"\n",
+        )
+        .split_settings()
+        .unwrap();
+        let the_other = load_with_splitting(
+            "[cue]\nstrict = true\n[splitter]\noverwrite = false\nformat = \"%t\"\npregap = \"keep\"\n",
+        )
+        .split_settings()
+        .unwrap();
+
+        assert_eq!(one_way.parsing, CueParsing::Lenient);
+        assert_eq!(one_way.existing_tracks, ExistingTracks::Overwrite);
+        assert_eq!(one_way.naming, "%n".parse().unwrap());
+        assert_eq!(one_way.pregap, Pregap::Discard);
+        assert_eq!(the_other.parsing, CueParsing::Strict);
+        assert_eq!(the_other.existing_tracks, ExistingTracks::Keep);
+        assert_eq!(the_other.naming, "%t".parse().unwrap());
+        assert_eq!(the_other.pregap, Pregap::Keep);
+    }
+
+    #[test]
+    fn a_track_format_with_an_unknown_placeholder_is_refused() {
+        let settings = load_with_splitting("[splitter]\nformat = \"%x\"\n");
+
+        assert_eq!(
+            settings.split_settings().unwrap_err(),
+            TrackNamingError::UnknownPlaceholder {
+                format: "%x".into(),
+                placeholder: 'x',
+            }
         );
     }
 
@@ -545,5 +712,7 @@ disc_lookup_enabled = true
         std::env::remove_var("SPLITTARR_MUSICBRAINZ__ADD_MISSING_RELEASE_GROUP_ENABLED");
         std::env::remove_var("SPLITTARR_SERVER__BIND_ADDRESS");
         std::env::remove_var("SPLITTARR_CUE__LEGACY_ENCODINGS");
+        std::env::remove_var("SPLITTARR_SPLITTER__PREGAP");
+        std::env::remove_var("SPLITTARR_SHNSPLIT__OVERWRITE");
     }
 }

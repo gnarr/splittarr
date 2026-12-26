@@ -29,9 +29,9 @@ pub struct StatusConfig {
     pub gnudb_server: String,
     pub cue_strict: bool,
     pub cue_legacy_encodings: Vec<String>,
-    pub shnsplit_path: String,
-    pub shnsplit_overwrite: bool,
-    pub shnsplit_format: String,
+    pub splitter_overwrite: bool,
+    pub splitter_format: String,
+    pub splitter_pregap: String,
 }
 
 #[derive(Clone)]
@@ -295,11 +295,11 @@ fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
             }
         }
         section class="panel" {
-            h2 { "shnsplit" }
+            h2 { "Splitter" }
             div class="grid" {
                 div {
                     strong { "Overwrite" }
-                    (feature_badge(config.shnsplit_overwrite))
+                    (feature_badge(config.splitter_overwrite))
                 }
                 div {
                     strong { "Strict CUE mode" }
@@ -311,11 +311,11 @@ fn status_content(config: &StatusConfig, stats: &DownloadStats) -> Markup {
                 }
                 div {
                     strong { "Output format" }
-                    code { (&config.shnsplit_format) }
+                    code { (&config.splitter_format) }
                 }
-                div class="wide" {
-                    strong { "Path" }
-                    span class="path" { (&config.shnsplit_path) }
+                div {
+                    strong { "Pregap" }
+                    code { (&config.splitter_pregap) }
                 }
             }
         }
@@ -531,6 +531,8 @@ fn cue_status_label(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Pending => "pending",
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
+        CueSheetStatus::TracksExist => "tracks_exist",
+        CueSheetStatus::Incomplete => "incomplete",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -558,8 +560,8 @@ fn lifecycle_class(state: &DownloadLifecycleState) -> &'static str {
 fn cue_status_class(state: CueSheetStatus) -> &'static str {
     match state {
         CueSheetStatus::Split => "status status-ok",
-        CueSheetStatus::Failed => "status status-error",
-        CueSheetStatus::Skipped => "status status-warn",
+        CueSheetStatus::Failed | CueSheetStatus::Incomplete => "status status-error",
+        CueSheetStatus::Skipped | CueSheetStatus::TracksExist => "status status-warn",
         CueSheetStatus::Pending => "status status-active",
     }
 }
@@ -797,9 +799,9 @@ mod tests {
             gnudb_server: "gnudb.gnudb.org".into(),
             cue_strict: false,
             cue_legacy_encodings: vec!["windows-1251".into(), "windows-1250".into()],
-            shnsplit_path: "shnsplit".into(),
-            shnsplit_overwrite: true,
-            shnsplit_format: "%p - %a - %n - %t".into(),
+            splitter_overwrite: true,
+            splitter_format: "%p - %a - %n - %t".into(),
+            splitter_pregap: "discard".into(),
         }
     }
 
@@ -837,6 +839,7 @@ mod tests {
             captured_at: "2026-06-12 12:00:00".into(),
         }];
         download.cue_sheets = vec![CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: "abc".into(),
             path: "/downloads/album/album.cue".into(),
@@ -844,6 +847,8 @@ mod tests {
             message: None,
             updated_at: "2026-06-12 12:00:00".into(),
             tracks: vec![GeneratedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "abc".into(),

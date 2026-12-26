@@ -4,11 +4,11 @@ use anyhow::{anyhow, Result};
 
 use crate::application::ports::{
     CueInputInspector, CueInputSnapshot, CueScanner, CueSplitter, DownloadLog, DownloadStore,
-    ManualImportRequest, ManualImportResult, ManualImportTrigger,
+    ManualImportRequest, ManualImportResult, ManualImportTrigger, TrackCleanup,
 };
 use crate::domain::{
     CueSheet, CueSheetStatus, FailedImportCandidate, InputFileKind, RecordedTrack, SplitOutcome,
-    SplitStatus, TrackedDownload,
+    SplitStatus, TrackCleanupStatus, TrackedDownload,
 };
 
 pub async fn register_failed_imports<S: DownloadStore>(
@@ -43,11 +43,19 @@ pub async fn register_failed_imports<S: DownloadStore>(
     Ok(())
 }
 
-pub async fn process_tracked_download<S, C, I, P, M, L>(
+// Partial files are recorded for cleanup but were never published for import.
+fn is_published(path: &Path) -> bool {
+    path.extension()
+        .is_none_or(|extension| extension != "partial")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn process_tracked_download<S, C, I, P, M, L, X>(
     store: &S,
     scanner: &C,
     inspector: &I,
     splitter: &P,
+    cleanup: &X,
     manual_import: &M,
     download_log: &L,
     download: TrackedDownload,
@@ -57,6 +65,7 @@ where
     C: CueScanner,
     I: CueInputInspector,
     P: CueSplitter,
+    X: TrackCleanup,
     M: ManualImportTrigger,
     L: DownloadLog,
 {
@@ -102,14 +111,16 @@ where
 
     let mut all_cues_complete = true;
     let mut failures = Vec::new();
-    let mut rejected_splits = Vec::new();
+    let mut split_warnings = Vec::new();
     let mut generated_tracks = Vec::new();
+    let mut pregaps = Vec::new();
     let mut cue_hints = Vec::new();
 
+    // Discover every source before the first CUE can publish tracks over a later one.
+    let mut inputs = Vec::new();
+    let mut cues = Vec::new();
     for cue_path in scan.cue_files {
         cue_hints.push(inspector.cue_metadata_hint(&cue_path).await?);
-        append_log_line(&mut log, "");
-        append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         let cue_sheet = store
             .get_or_create_cue_sheet(&download.download_id, &cue_path)
             .await?;
@@ -121,9 +132,63 @@ where
             &cue_path,
         )
         .await?;
+        inputs.extend(snapshot.audio_inputs.iter().map(|input| input.path.clone()));
+        cues.push((cue_path, cue_sheet, snapshot));
+    }
+
+    let settings = splitter.settings_key();
+    for (cue_path, mut cue_sheet, snapshot) in cues {
+        append_log_line(&mut log, "");
+        append_log_line(&mut log, format!("Cue: {}", cue_path.display()));
         append_input_snapshot(&mut log, &snapshot);
 
-        if cue_sheet.status.is_terminal_success() {
+        if cue_sheet.status == CueSheetStatus::Failed
+            && cue_sheet
+                .tracks
+                .iter()
+                .any(|track| is_published(Path::new(&track.path)))
+        {
+            append_log_line(
+                &mut log,
+                format!(
+                    "Split status: already rejected; keeping {} recorded track(s)",
+                    cue_sheet.tracks.len()
+                ),
+            );
+            split_warnings.push(format!(
+                "{}: {}",
+                cue_path.display(),
+                cue_sheet.message.as_deref().unwrap_or("split rejected")
+            ));
+            continue;
+        }
+
+        let fingerprint = snapshot
+            .content_fingerprint
+            .zip(settings.as_ref())
+            .map(|(inputs, settings)| format!("v1:{inputs}:{settings}"));
+        let unchanged = fingerprint.is_some() && cue_sheet.split_fingerprint == fingerprint;
+        cue_sheet.split_fingerprint = fingerprint;
+        let mut published = Vec::new();
+        if !cue_sheet.tracks.is_empty() {
+            match prepare_retry(store, inspector, cleanup, &cue_sheet, &inputs, unchanged).await {
+                Ok(paths) => published = paths,
+                Err(err) => {
+                    let message = format!(
+                        "{}: failed to clean up partial tracks: {err:#}",
+                        cue_path.display()
+                    );
+                    append_log_line(&mut log, &message);
+                    failures.push(message);
+                    all_cues_complete = false;
+                    continue;
+                }
+            }
+        }
+        if unchanged
+            && cue_sheet.status.is_terminal_success()
+            && published.len() == cue_sheet.tracks.len()
+        {
             append_log_line(
                 &mut log,
                 format!(
@@ -132,31 +197,24 @@ where
                     cue_sheet.tracks.len()
                 ),
             );
-            generated_tracks.extend(
-                cue_sheet
-                    .tracks
-                    .iter()
-                    .map(|track| PathBuf::from(&track.path)),
-            );
+            for track in &cue_sheet.tracks {
+                let path = PathBuf::from(&track.path);
+                if !is_published(&path) {
+                    continue;
+                }
+                if track.is_pregap {
+                    pregaps.push(path.clone());
+                }
+                generated_tracks.push(path);
+            }
             continue;
         }
-        if !cue_sheet.tracks.is_empty() {
-            append_log_line(
-                &mut log,
-                format!(
-                    "Split status: already rejected; keeping {} recorded track(s)",
-                    cue_sheet.tracks.len()
-                ),
-            );
-            rejected_splits.push(format!(
-                "{}: {}",
-                cue_path.display(),
-                cue_sheet.message.as_deref().unwrap_or("split rejected")
-            ));
-            continue;
-        }
-
-        match splitter.split_cue(&cue_path).await {
+        cue_sheet.status = if published.is_empty() {
+            CueSheetStatus::Pending
+        } else {
+            CueSheetStatus::Incomplete
+        };
+        match splitter.split_cue(&cue_path, &inputs, &published).await {
             Ok(result) => match result.status {
                 SplitStatus::Failed => {
                     let message = result
@@ -173,15 +231,18 @@ where
                         append_log_line(&mut log, format!("  written: {}", track.display()));
                     }
                     let entry = format!("{}: {message}", cue_path.display());
-                    if result.tracks.is_empty() {
+                    if result.tracks.is_empty()
+                        || result.tracks.iter().any(|path| !is_published(path))
+                    {
                         all_cues_complete = false;
                         failures.push(entry);
                     } else {
-                        rejected_splits.push(entry);
+                        split_warnings.push(entry);
                     }
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                 }
                 SplitStatus::Split | SplitStatus::Skipped => {
+                    pregaps.extend(result.pregap.clone());
                     let tracks = result.tracks.clone();
                     append_log_line(
                         &mut log,
@@ -200,6 +261,16 @@ where
                     store_split_result(store, inspector, &cue_sheet, result).await?;
                     generated_tracks.extend(tracks);
                 }
+                SplitStatus::TracksExist => {
+                    let message = result
+                        .message
+                        .as_deref()
+                        .unwrap_or("track files already exist");
+                    append_log_line(&mut log, format!("Split skipped: {message}"));
+                    all_cues_complete = false;
+                    failures.push(format!("{}: {message}", cue_path.display()));
+                    store_split_result(store, inspector, &cue_sheet, result).await?;
+                }
             },
             Err(err) => {
                 all_cues_complete = false;
@@ -211,8 +282,13 @@ where
                 );
                 failures.push(format!("{}: {message}", cue_path.display()));
                 append_log_line(&mut log, format!("Split failed: {message}"));
+                let status = if cue_sheet.status == CueSheetStatus::Incomplete {
+                    CueSheetStatus::Incomplete
+                } else {
+                    CueSheetStatus::Failed
+                };
                 store
-                    .record_cue_result(&cue_sheet, CueSheetStatus::Failed, Some(&message), &[])
+                    .record_cue_result(&cue_sheet, status, Some(&message), &[])
                     .await?;
             }
         }
@@ -229,9 +305,9 @@ where
             .await?;
         append_log_line(&mut log, "");
         append_log_line(&mut log, "Final processing state: awaiting_import");
-        if !rejected_splits.is_empty() {
-            let message = rejected_splits.join("; ");
-            append_log_line(&mut log, format!("Rejected splits: {message}"));
+        if !split_warnings.is_empty() {
+            let message = split_warnings.join("; ");
+            append_log_line(&mut log, format!("Split warnings: {message}"));
             store
                 .record_download_warning(&download.download_id, &message)
                 .await?;
@@ -244,6 +320,7 @@ where
             let request = ManualImportRequest {
                 download: download.clone(),
                 generated_tracks,
+                pregaps,
                 cue_hints,
             };
             match manual_import.trigger_manual_import(request).await {
@@ -370,6 +447,72 @@ async fn write_log_best_effort<L: DownloadLog>(
     }
 }
 
+async fn prepare_retry(
+    store: &impl DownloadStore,
+    inspector: &impl CueInputInspector,
+    cleanup: &impl TrackCleanup,
+    cue: &CueSheet,
+    inputs: &[PathBuf],
+    unchanged: bool,
+) -> Result<Vec<PathBuf>> {
+    let mut published = Vec::new();
+    let mut cleared = Vec::new();
+    let mut retry = cue.clone();
+    'tracks: for track in std::mem::take(&mut retry.tracks) {
+        let path = Path::new(&track.path);
+        if is_published(path) {
+            if unchanged
+                && track.partial_identity.is_some()
+                && inspector.partial_identity(path).await? == track.partial_identity
+                && inspector.file_size(path).await? == track.size_bytes
+            {
+                published.push(path.to_path_buf());
+            }
+            continue;
+        }
+        if matches!(
+            track.cleanup_status,
+            TrackCleanupStatus::Deleted | TrackCleanupStatus::Missing
+        ) {
+            cleared.push(track.id);
+            continue;
+        }
+        // A changed CUE may now use an old partial as input. Relinquish ownership.
+        for input in inputs {
+            if inspector
+                .is_same_file(Path::new(&track.path), input)
+                .await?
+            {
+                cleared.push(track.id);
+                continue 'tracks;
+            }
+        }
+        retry.tracks.push(track);
+    }
+    if cleared.is_empty() && retry.tracks.is_empty() {
+        return Ok(published);
+    }
+    let expected = cleared.len() + retry.tracks.len();
+    let outcomes = cleanup.cleanup_tracks(&[retry]).await?;
+    let mut failures = Vec::new();
+    for outcome in outcomes {
+        match outcome.status {
+            TrackCleanupStatus::Deleted | TrackCleanupStatus::Missing => {
+                cleared.push(outcome.track_id)
+            }
+            TrackCleanupStatus::DeleteFailed | TrackCleanupStatus::Pending => {
+                failures.push(outcome.message.unwrap_or(outcome.track_id))
+            }
+        }
+    }
+    store.forget_partials(cue, &cleared).await?;
+    if !failures.is_empty() {
+        return Err(anyhow!("{}", failures.join("; ")));
+    }
+    anyhow::ensure!(cleared.len() == expected, "incomplete cleanup");
+    Ok(published)
+}
+
 async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     store: &S,
     inspector: &I,
@@ -379,11 +522,25 @@ async fn store_split_result<S: DownloadStore, I: CueInputInspector>(
     let status = match result.status {
         SplitStatus::Split => CueSheetStatus::Split,
         SplitStatus::Skipped => CueSheetStatus::Skipped,
+        SplitStatus::Failed | SplitStatus::TracksExist
+            if cue_sheet.status == CueSheetStatus::Incomplete =>
+        {
+            CueSheetStatus::Incomplete
+        }
+        SplitStatus::Failed
+            if result.tracks.iter().any(|p| is_published(p))
+                && result.tracks.iter().any(|p| !is_published(p)) =>
+        {
+            CueSheetStatus::Incomplete
+        }
+        SplitStatus::TracksExist => CueSheetStatus::TracksExist,
         SplitStatus::Failed => CueSheetStatus::Failed,
     };
     let mut tracks = Vec::with_capacity(result.tracks.len());
     for path in &result.tracks {
         tracks.push(RecordedTrack {
+            is_pregap: result.pregap.as_ref() == Some(path),
+            partial_identity: inspector.partial_identity(path).await?,
             path: path.to_string_lossy().to_string(),
             size_bytes: inspector.file_size(path).await?,
         });
@@ -451,14 +608,15 @@ mod tests {
     use tempfile::tempdir;
 
     use super::process_tracked_download;
+    use crate::adapters::filesystem_cleanup::FilesystemTrackCleanup;
     use crate::adapters::filesystem_cue_input_inspector::FilesystemCueInputInspector;
+    use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
     use crate::adapters::filesystem_cue_scanner::FilesystemCueScanner;
     use crate::application::ports::{
         CueInputInspector, CueInputSnapshot, CueMetadataHint, CueReferencedAudioInput, CueScanner,
         CueSplitter, DownloadLog, DownloadStore, ManualImportRequest, ManualImportResult,
         ManualImportTrigger,
     };
-    use crate::cue_file::CueReader;
     use crate::domain::{
         CueSheet, CueSheetStatus, DiscoveredCueSheets, GeneratedTrack, InputFileKind,
         RecordedTrack, SplitOutcome, SplitStatus, TrackCleanupStatus, TrackedDownload,
@@ -547,6 +705,7 @@ mod tests {
                 return Ok(cue_sheet);
             }
             Ok(CueSheet {
+                split_fingerprint: None,
                 id: format!("cue:{}", path.display()),
                 download_id: download_id.to_owned(),
                 path: path.to_string_lossy().to_string(),
@@ -589,6 +748,10 @@ mod tests {
             Ok(())
         }
 
+        async fn forget_partials(&self, _cue: &CueSheet, _ids: &[String]) -> Result<()> {
+            unreachable!()
+        }
+
         async fn record_track_cleanup(
             &self,
             _download_id: &str,
@@ -620,10 +783,18 @@ mod tests {
     }
 
     impl CueInputInspector for FakeInspector {
+        async fn partial_identity(&self, _path: &Path) -> Result<Option<String>> {
+            Ok(Some("track".into()))
+        }
+
         async fn file_size(&self, path: &Path) -> Result<Option<i64>> {
             Ok(fs::metadata(path)
                 .ok()
                 .and_then(|metadata| i64::try_from(metadata.len()).ok()))
+        }
+
+        async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool> {
+            Ok(first == second)
         }
 
         async fn snapshot_inputs(&self, cue_path: &Path) -> Result<CueInputSnapshot> {
@@ -640,13 +811,14 @@ mod tests {
                 Vec::new()
             };
             Ok(CueInputSnapshot {
+                content_fingerprint: Some("inputs".into()),
                 cue_size_bytes,
                 audio_inputs,
             })
         }
 
         async fn cue_metadata_hint(&self, cue_path: &Path) -> Result<CueMetadataHint> {
-            FilesystemCueInputInspector::new(CueReader::default())
+            FilesystemCueInputInspector::new(FilesystemCueReader::default())
                 .cue_metadata_hint(cue_path)
                 .await
         }
@@ -669,9 +841,19 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
-        async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+        fn settings_key(&self) -> Option<String> {
+            Some("settings".into())
+        }
+
+        async fn split_cue(
+            &self,
+            cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Split,
                 tracks: vec![cue_path.with_file_name("01 - Track.flac")],
                 message: None,
@@ -685,9 +867,15 @@ mod tests {
     }
 
     impl CueSplitter for RejectingSplitter {
-        async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> Result<SplitOutcome> {
             self.calls.lock().unwrap().push(cue_path.to_path_buf());
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Failed,
                 tracks: self.written.clone(),
                 message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
@@ -775,6 +963,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -810,7 +999,7 @@ mod tests {
 
         let store = FakeStore::default();
         let scanner = FilesystemCueScanner::new();
-        let inspector = FilesystemCueInputInspector::new(CueReader::default());
+        let inspector = FilesystemCueInputInspector::new(FilesystemCueReader::default());
         let splitter = FakeSplitter {
             calls: Mutex::new(Vec::new()),
         };
@@ -829,6 +1018,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -899,6 +1089,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -967,6 +1158,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -993,6 +1185,7 @@ mod tests {
 
         let store = FakeStore::default();
         store.cue_sheets.lock().unwrap().push(CueSheet {
+            split_fingerprint: Some("v1:inputs:settings".into()),
             id: "cue-1".into(),
             download_id: "download-1".into(),
             path: cue_path.to_string_lossy().to_string(),
@@ -1000,6 +1193,8 @@ mod tests {
             message: None,
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                partial_identity: Some("track".into()),
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "download-1".into(),
@@ -1035,6 +1230,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,
@@ -1086,6 +1282,7 @@ mod tests {
             &scanner,
             &inspector,
             splitter,
+            &FilesystemTrackCleanup,
             manual_import,
             &FakeDownloadLog::default(),
             download,
@@ -1137,6 +1334,7 @@ mod tests {
         let written = tmp.path().join("00 - pregap.flac");
         let store = FakeStore::default();
         store.cue_sheets.lock().unwrap().push(CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: "download-1".into(),
             path: cue_path.to_string_lossy().to_string(),
@@ -1144,6 +1342,8 @@ mod tests {
             message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
             updated_at: "now".into(),
             tracks: vec![GeneratedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: "download-1".into(),
@@ -1232,6 +1432,7 @@ mod tests {
             &scanner,
             &inspector,
             &splitter,
+            &FilesystemTrackCleanup,
             &manual_import,
             &download_log,
             download,

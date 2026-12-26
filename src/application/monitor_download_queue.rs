@@ -99,6 +99,7 @@ mod tests {
             "importFailed".into(),
         );
         download.cue_sheets = vec![crate::domain::CueSheet {
+            split_fingerprint: None,
             id: "cue-1".into(),
             download_id: download_id.to_owned(),
             path: "/downloads/album/album.cue".into(),
@@ -106,6 +107,8 @@ mod tests {
             message: None,
             updated_at: String::new(),
             tracks: vec![crate::domain::GeneratedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 id: "track-1".into(),
                 cue_sheet_id: "cue-1".into(),
                 download_id: download_id.to_owned(),

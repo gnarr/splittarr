@@ -17,7 +17,7 @@ FROM debian:trixie-slim
 ENV SPLITTARR_DATA_DIR=/config
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates cuetools flac shntool && \
+    apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
     mkdir -p /config /data
 

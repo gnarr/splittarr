@@ -4,9 +4,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::domain::{
-    CueSheet, CueSheetStatus, DiscoveredCueSheets, DownloadLifecycleState, InputFileKind,
-    QueueSnapshot, RecordedTrack, SplitOutcome, TrackCleanupOutcome, TrackCleanupStatus,
-    TrackedDownload,
+    AudioEncoding, AudioFormat, CueSheet, CueSheetStatus, DiscoveredCueSheets,
+    DownloadLifecycleState, InputFileKind, ParsedCue, PlannedTrack, QueueSnapshot, RecordedTrack,
+    SplitOutcome, TrackCleanupOutcome, TrackCleanupStatus, TrackedDownload,
 };
 
 pub trait QueueSource {
@@ -84,6 +84,7 @@ pub trait DownloadStore {
         message: Option<&str>,
         tracks: &[RecordedTrack],
     ) -> Result<()>;
+    async fn forget_partials(&self, cue: &CueSheet, ids: &[String]) -> Result<()>;
     async fn record_track_cleanup(
         &self,
         download_id: &str,
@@ -115,6 +116,7 @@ pub trait CueScanner {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueInputSnapshot {
+    pub content_fingerprint: Option<String>,
     pub cue_size_bytes: Option<i64>,
     pub audio_inputs: Vec<CueReferencedAudioInput>,
 }
@@ -127,6 +129,10 @@ pub struct CueReferencedAudioInput {
 
 pub trait CueInputInspector {
     async fn file_size(&self, path: &Path) -> Result<Option<i64>>;
+    async fn partial_identity(&self, _path: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+    async fn is_same_file(&self, first: &Path, second: &Path) -> Result<bool>;
     async fn snapshot_inputs(&self, cue_path: &Path) -> Result<CueInputSnapshot>;
     async fn cue_metadata_hint(&self, cue_path: &Path) -> Result<CueMetadataHint>;
     async fn cue_references_audio_file(&self, cue_path: &Path, audio_path: &Path) -> Result<bool>;
@@ -149,13 +155,63 @@ pub trait CueInputInspector {
 }
 
 pub trait CueSplitter {
-    async fn split_cue(&self, cue_path: &Path) -> Result<SplitOutcome>;
+    fn settings_key(&self) -> Option<String> {
+        None
+    }
+
+    async fn split_cue(
+        &self,
+        cue_path: &Path,
+        download_inputs: &[PathBuf],
+        published: &[PathBuf],
+    ) -> Result<SplitOutcome>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum CueParsing {
+    Strict,
+    Lenient,
+}
+
+pub trait CueSheetReader {
+    async fn read_cue(&self, cue_path: &Path, parsing: CueParsing) -> Result<ParsedCue>;
+}
+
+/// `tracks` are in ascending sample order: the source is decoded once, front to back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCut {
+    pub source: PathBuf,
+    pub track_encoding: AudioEncoding,
+    pub tracks: Vec<PlannedTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackExtraction {
+    pub written: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum ExistingTracks {
+    Overwrite,
+    Keep,
+}
+
+pub trait AudioFiles {
+    async fn audio_format(&self, path: &Path) -> Result<AudioFormat>;
+    async fn extract_tracks(
+        &self,
+        cuts: &[SourceCut],
+        output_dir: &Path,
+        existing_tracks: ExistingTracks,
+    ) -> TrackExtraction;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualImportRequest {
     pub download: TrackedDownload,
     pub generated_tracks: Vec<PathBuf>,
+    pub pregaps: Vec<PathBuf>,
     pub cue_hints: Vec<CueMetadataHint>,
 }
 
@@ -333,10 +389,7 @@ impl DiscReleaseLookup for NoopDiscReleaseLookup {
 }
 
 pub trait TrackCleanup {
-    async fn cleanup_download_tracks(
-        &self,
-        download: &TrackedDownload,
-    ) -> Result<Vec<TrackCleanupOutcome>>;
+    async fn cleanup_tracks(&self, cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>>;
 }
 
 pub trait DownloadLog {
