@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
-use rcue::cue::{Cue, CueFile, Track};
+use rcue::cue::{Cue, Track};
 use rcue::parser::parse;
 
 use crate::application::ports::{CueParsing, CueSheetReader};
@@ -193,22 +193,24 @@ fn parse_decoded_cue(
 ) -> std::result::Result<Cue, rcue::errors::CueError> {
     let mut reader = Cursor::new(decoded.as_bytes());
     let mut cue = parse(&mut reader, strict)?;
-    cue.files = merge_repeated_files(cue.files);
-    Ok(cue)
-}
-
-fn merge_repeated_files(mentions: Vec<CueFile>) -> Vec<CueFile> {
-    let mut files: Vec<CueFile> = Vec::with_capacity(mentions.len());
-    for mention in mentions {
-        match files.iter_mut().find(|known| known.file == mention.file) {
-            Some(known) => {
-                known.tracks.extend(mention.tracks);
-                known.comments.extend(mention.comments);
-            }
-            None => files.push(mention),
+    cue.files.dedup_by(|next, previous| {
+        if next.file != previous.file {
+            return false;
+        }
+        previous.tracks.append(&mut next.tracks);
+        previous.comments.append(&mut next.comments);
+        true
+    });
+    let mut seen = std::collections::HashSet::new();
+    for file in &cue.files {
+        if !seen.insert(&file.file) {
+            return Err(rcue::errors::CueError::Parse(format!(
+                "nonconsecutive FILE references to {}",
+                file.file
+            )));
         }
     }
-    files
+    Ok(cue)
 }
 
 fn missing_referenced_files(cue: &Cue, cue_dir: &Path) -> Vec<String> {
@@ -385,30 +387,35 @@ FILE \"\xE0\xEB\xFC\xE1\xEE\xEC.flac\" WAVE\n\
     }
 
     #[tokio::test]
-    async fn a_repeated_file_is_one_file_holding_the_tracks_of_every_mention() {
+    async fn merges_only_adjacent_references_to_the_same_file() {
         let tmp = tempdir().unwrap();
         let cue_path = tmp.path().join("album.cue");
-        fs::write(
-            &cue_path,
-            "FILE \"one.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\nFILE \"one.wav\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:01:00\nFILE \"two.wav\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\nFILE \"one.wav\" WAVE\n  TRACK 04 AUDIO\n    INDEX 01 00:02:00\n",
-        )
-        .unwrap();
-
+        let adjacent = r#"FILE "one.wav" WAVE
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+FILE "one.wav" WAVE
+  TRACK 02 AUDIO
+    INDEX 01 00:01:00
+FILE "two.wav" WAVE
+  TRACK 03 AUDIO
+    INDEX 01 00:00:00
+"#;
+        fs::write(&cue_path, adjacent).unwrap();
         let cue = read(&cue_path, CueParsing::Lenient).await.unwrap();
+        assert_eq!(cue.files.len(), 2);
+        assert_eq!(cue.files[0].tracks[0].number, "01");
+        assert_eq!(cue.files[0].tracks[1].number, "02");
+        assert_eq!(cue.files[1].tracks[0].number, "03");
 
-        assert_eq!(
-            cue.files
-                .iter()
-                .map(|file| (
-                    file.name.as_str(),
-                    file.tracks
-                        .iter()
-                        .map(|track| track.number.as_str())
-                        .collect::<Vec<_>>()
-                ))
-                .collect::<Vec<_>>(),
-            [("one.wav", vec!["01", "02", "04"]), ("two.wav", vec!["03"])]
-        );
+        let repeated = r#"FILE "one.wav" WAVE
+  TRACK 04 AUDIO
+    INDEX 01 00:02:00
+"#;
+        fs::write(&cue_path, format!("{adjacent}{repeated}")).unwrap();
+        let err = read(&cue_path, CueParsing::Lenient).await.unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("nonconsecutive FILE references to one.wav"));
     }
 
     #[tokio::test]
