@@ -15,7 +15,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::adapters::flac_stream::open_flac_stream;
-use crate::application::ports::{AudioFiles, SourceCut, TrackExtraction};
+use crate::application::ports::{AudioFiles, ExistingTracks, SourceCut, TrackExtraction};
 use crate::domain::{AudioEncoding, AudioFormat, PlannedTrack};
 
 const CONTAINER_MARKER_SEARCH_BYTES: u32 = 16;
@@ -46,15 +46,22 @@ impl AudioFiles for SymphoniaAudioFiles {
             .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
     }
 
-    async fn extract_tracks(&self, cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction {
+    async fn extract_tracks(
+        &self,
+        cuts: &[SourceCut],
+        output_dir: &Path,
+        existing_tracks: ExistingTracks,
+    ) -> TrackExtraction {
         let cuts = cuts.to_vec();
         let output_dir = output_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || extract_tracks_sync(&cuts, &output_dir))
-            .await
-            .unwrap_or_else(|err| TrackExtraction {
-                written: Vec::new(),
-                error: Some(format!("blocking task failed to join: {err}")),
-            })
+        tokio::task::spawn_blocking(move || {
+            extract_tracks_sync(&cuts, &output_dir, existing_tracks)
+        })
+        .await
+        .unwrap_or_else(|err| TrackExtraction {
+            written: Vec::new(),
+            error: Some(format!("blocking task failed to join: {err}")),
+        })
     }
 }
 
@@ -174,7 +181,11 @@ fn check_track_names<'a>(output_dir: &Path, names: impl Iterator<Item = &'a str>
 }
 
 // Tracks take their names only once all are cut, so a split interrupted while cutting leaves none of them.
-fn extract_tracks_sync(cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction {
+fn extract_tracks_sync(
+    cuts: &[SourceCut],
+    output_dir: &Path,
+    existing_tracks: ExistingTracks,
+) -> TrackExtraction {
     let mut written = Vec::new();
     let names = cuts
         .iter()
@@ -197,7 +208,7 @@ fn extract_tracks_sync(cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction
     let planned = cuts.iter().flat_map(|cut| &cut.tracks);
     for (path, track) in written.iter_mut().zip(planned) {
         let named = output_dir.join(&track.file_name);
-        if let Err(err) = fs::rename(&*path, &named) {
+        if let Err(err) = publish_track(path, &named, existing_tracks) {
             let error = format!("failed to name track {}: {err}", named.display());
             return TrackExtraction {
                 written,
@@ -209,6 +220,18 @@ fn extract_tracks_sync(cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction
     TrackExtraction {
         written,
         error: None,
+    }
+}
+
+fn publish_track(partial: &Path, target: &Path, existing_tracks: ExistingTracks) -> io::Result<()> {
+    match existing_tracks {
+        ExistingTracks::Overwrite => fs::rename(partial, target),
+        ExistingTracks::Keep => {
+            let mut path = tempfile::TempPath::try_from_path(partial)?;
+            // Failed publications are still tracked for cleanup by the download store.
+            path.disable_cleanup(true);
+            path.persist_noclobber(target).map_err(|err| err.error)
+        }
     }
 }
 
@@ -374,8 +397,23 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{check_track_names, open_source};
+    use super::{check_track_names, open_source, publish_track, ExistingTracks};
     use crate::domain::AudioEncoding;
+
+    #[test]
+    fn keep_never_replaces_a_track_created_after_preflight() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("01.flac");
+        let partial = dir.path().join(".splittarr-1.partial");
+        assert!(!target.exists());
+        fs::write(&partial, b"ours").unwrap();
+        fs::write(&target, b"theirs").unwrap();
+
+        let error = publish_track(&partial, &target, ExistingTracks::Keep).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+        assert_eq!(fs::read(&partial).unwrap(), b"ours");
+    }
 
     #[test]
     fn track_names_must_be_distinct_on_the_destination_filesystem() {

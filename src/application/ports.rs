@@ -177,9 +177,20 @@ pub struct TrackExtraction {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingTracks {
+    Overwrite,
+    Keep,
+}
+
 pub trait AudioFiles {
     async fn audio_format(&self, path: &Path) -> Result<AudioFormat>;
-    async fn extract_tracks(&self, cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction;
+    async fn extract_tracks(
+        &self,
+        cuts: &[SourceCut],
+        output_dir: &Path,
+        existing_tracks: ExistingTracks,
+    ) -> TrackExtraction;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

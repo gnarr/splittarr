@@ -271,7 +271,7 @@ In the CUE's first `FILE` with audio tracks that audio is the pregap, such as a 
 
 By default, Splittarr overwrites track files that already exist.
 
-That means generated files with the same names may be overwritten. This is usually what you want for repeated processing of the same failed download, but it is worth being aware of. With overwriting disabled, a split whose tracks already exist is skipped and writes nothing; the download's *Last Error* in the web UI names those tracks.
+That means generated files with the same names may be overwritten. This is usually what you want for repeated processing of the same failed download, but it is worth being aware of. With overwriting disabled, Splittarr skips the split if it finds existing tracks before cutting. The download's *Last Error* in the web UI names those tracks. If a destination appears during cutting, publication stops at that track and leaves the existing file untouched. Tracks already published remain in place.
 
 While an album is being cut, its tracks are hidden files named `.splittarr-<n>.partial`; they get their final names once all of them are written. If a split fails before publishing any tracks, Splittarr retries it on the next processing cycle. It records `.partial` files for cleanup only and never offers them to Lidarr. Each split uses unused names so it cannot replace source audio or other files. After an interruption, unrecorded partial files may need manual cleanup.
 

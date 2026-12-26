@@ -699,6 +699,39 @@ async fn overwrite_leaves_nothing_of_a_longer_file_at_a_track_name() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn keep_preserves_a_dangling_symlink_missed_by_preflight() {
+    let album = Album::new();
+    Audio::noise(AudioFormat::CD, LENGTH, 24).write_flac(&album.path("image.flac"));
+    three_tracks("image.flac").write(&album.path("image.cue"));
+    let occupied = album.path("Artist - Album - 02 - Two.flac");
+    let missing = album.path("missing.flac");
+    std::os::unix::fs::symlink(&missing, &occupied).unwrap();
+
+    let outcome = split(
+        &album.path("image.cue"),
+        &SplitterSettings {
+            existing_tracks: ExistingTracks::Keep,
+            ..SplitterSettings::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.status, SplitStatus::Failed);
+    assert_eq!(fs::read_link(&occupied).unwrap(), missing);
+    assert_eq!(
+        outcome.tracks,
+        [
+            album.path("Artist - Album - 01 - One.flac"),
+            album.path(".splittarr-2.partial"),
+            album.path(".splittarr-3.partial"),
+        ]
+    );
+    assert!(outcome.tracks.iter().all(|path| path.is_file()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_symlink_at_a_track_name_is_replaced_and_its_target_left_alone() {
     let album = Album::new();
     let elsewhere = Album::new();

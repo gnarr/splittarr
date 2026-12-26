@@ -9,11 +9,7 @@ use crate::application::ports::{
 };
 use crate::domain::{plan_split, Pregap, SplitOutcome, SplitStatus, TrackNaming};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExistingTracks {
-    Overwrite,
-    Keep,
-}
+pub use crate::application::ports::ExistingTracks;
 
 #[derive(Debug, Clone)]
 pub struct SplitSettings {
@@ -140,7 +136,10 @@ impl<R: CueSheetReader, A: AudioFiles, I: CueInputInspector> CueSplitter
                 tracks: file.tracks,
             })
             .collect();
-        let extraction = self.audio_files.extract_tracks(&cuts, cue_dir).await;
+        let extraction = self
+            .audio_files
+            .extract_tracks(&cuts, cue_dir, self.settings.existing_tracks)
+            .await;
         Ok(match extraction.error {
             Some(error) => failed(extraction.written, error),
             None => SplitOutcome {
@@ -222,7 +221,12 @@ mod tests {
             })
         }
 
-        async fn extract_tracks(&self, cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction {
+        async fn extract_tracks(
+            &self,
+            cuts: &[SourceCut],
+            output_dir: &Path,
+            _existing_tracks: ExistingTracks,
+        ) -> TrackExtraction {
             self.extractions.borrow_mut().extend(cuts.iter().cloned());
             let planned: Vec<PathBuf> = cuts
                 .iter()
@@ -301,8 +305,15 @@ mod tests {
             (*self).audio_format(path).await
         }
 
-        async fn extract_tracks(&self, cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction {
-            (*self).extract_tracks(cuts, output_dir).await
+        async fn extract_tracks(
+            &self,
+            cuts: &[SourceCut],
+            output_dir: &Path,
+            existing_tracks: ExistingTracks,
+        ) -> TrackExtraction {
+            (*self)
+                .extract_tracks(cuts, output_dir, existing_tracks)
+                .await
         }
     }
 
