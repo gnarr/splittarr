@@ -157,9 +157,35 @@ fn open_audio(path: &Path) -> Result<OpenedAudio> {
     })
 }
 
+// Let the destination filesystem apply its own case and Unicode equivalence rules.
+fn check_track_names<'a>(output_dir: &Path, names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let probe = tempfile::tempdir_in(output_dir)?;
+    for name in names {
+        match File::create_new(probe.path().join(name)) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                bail!("multiple tracks resolve to the same file on this filesystem: {name}");
+            }
+            Err(err) => bail!("cannot create track {name}: {err}"),
+        }
+    }
+    probe.close()?;
+    Ok(())
+}
+
 // Tracks take their names only once all are cut, so a split interrupted while cutting leaves none of them.
 fn extract_tracks_sync(cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction {
     let mut written = Vec::new();
+    let names = cuts
+        .iter()
+        .flat_map(|cut| &cut.tracks)
+        .map(|track| track.file_name.as_str());
+    if let Err(err) = check_track_names(output_dir, names) {
+        return TrackExtraction {
+            written,
+            error: Some(err.to_string()),
+        };
+    }
     for cut in cuts {
         if let Err(err) = extract_into(cut, output_dir, &mut written) {
             return TrackExtraction {
@@ -348,8 +374,22 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::open_source;
+    use super::{check_track_names, open_source};
     use crate::domain::AudioEncoding;
+
+    #[test]
+    fn track_names_must_be_distinct_on_the_destination_filesystem() {
+        let dir = tempdir().unwrap();
+        let output = dir.path();
+        fs::write(output.join("Intro.flac"), b"original").unwrap();
+        let aliases = output.join("INTRO.flac").exists();
+        let result = check_track_names(output, ["Intro.flac", "INTRO.flac"].into_iter());
+        assert_eq!(result.is_err(), aliases);
+        let duplicate = check_track_names(output, ["Intro.flac", "Intro.flac"].into_iter());
+        assert!(duplicate.unwrap_err().to_string().contains("same file"));
+        assert_eq!(fs::read(output.join("Intro.flac")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+    }
 
     fn flac_with_blank_stream_info() -> Vec<u8> {
         let mut bytes = b"fLaC\x80\x00\x00\x22".to_vec();
