@@ -1,6 +1,6 @@
 //! Reads FLAC and PCM WAV sources with symphonia and writes each planned track in its planned format.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -187,8 +187,15 @@ fn extract_tracks_sync(cuts: &[SourceCut], output_dir: &Path) -> TrackExtraction
 }
 
 // The length of a track's name must not decide whether its partial file can be created.
-fn partial_file_name(position: usize) -> String {
-    format!(".splittarr-{position}.partial")
+fn create_partial(output_dir: &Path, mut position: usize) -> Result<(PathBuf, File)> {
+    loop {
+        let path = output_dir.join(format!(".splittarr-{position}.partial"));
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => position += 1,
+            Err(err) => bail!("failed to create track {}: {err}", path.display()),
+        }
+    }
 }
 
 fn extract_into(cut: &SourceCut, output_dir: &Path, written: &mut Vec<PathBuf>) -> Result<()> {
@@ -236,9 +243,7 @@ fn extract_into(cut: &SourceCut, output_dir: &Path, written: &mut Vec<PathBuf>) 
                 let skipped = track.samples.start.saturating_sub(position + offset as u64);
                 offset += usize::try_from(skipped)
                     .expect("a track starting inside the decoded chunk is within usize of it");
-                let target = output_dir.join(partial_file_name(written.len() + 1));
-                let file = create_in_place_of_any_existing_entry(&target)
-                    .map_err(|err| anyhow!("failed to create track {}: {err}", target.display()))?;
+                let (target, file) = create_partial(output_dir, written.len() + 1)?;
                 written.push(target);
                 current = Some((
                     start_track(file, cut.track_encoding, &format, track)?,
@@ -299,16 +304,6 @@ fn interleave_at_native_depth(
 }
 
 type TrackWriter = FlacSampleWriter<BufWriter<File>>;
-
-// Removing first replaces a symlink itself; opening it for writing would write through it.
-fn create_in_place_of_any_existing_entry(path: &Path) -> io::Result<File> {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
-    OpenOptions::new().write(true).create_new(true).open(path)
-}
 
 fn start_track(
     file: File,

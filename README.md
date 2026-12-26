@@ -273,7 +273,7 @@ By default, Splittarr overwrites track files that already exist.
 
 That means generated files with the same names may be overwritten. This is usually what you want for repeated processing of the same failed download, but it is worth being aware of. With overwriting disabled, a split whose tracks already exist is skipped and writes nothing; the download's *Last Error* in the web UI names those tracks.
 
-While an album is being cut, its tracks are hidden files named `.splittarr-<position>.partial`; they get their final names once all of them are written. A failed split leaves its `.partial` files, which are recorded and cleaned up like generated tracks. A split interrupted while cutting leaves them too, and the next run replaces them.
+While an album is being cut, its tracks are hidden files named `.splittarr-<n>.partial`; they get their final names once all of them are written. A failed split leaves its `.partial` files, which are recorded and cleaned up like generated tracks. Each split uses unused names so it cannot replace source audio or other files. After an interruption, unrecorded partial files may need manual cleanup.
 
 If Splittarr is stopped in the short moment between naming the tracks and recording them, the next run finds tracks that already exist. With overwriting disabled it then skips the album and names those tracks in the download's *Last Error*; delete them and import the album manually, or enable overwriting before the next run.
 

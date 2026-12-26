@@ -1171,13 +1171,15 @@ async fn keeping_existing_tracks_skips_a_split_when_one_track_exists() {
 }
 
 #[tokio::test]
-async fn keeping_existing_tracks_splits_again_after_an_interrupted_split() {
+async fn partial_names_never_replace_source_audio_or_existing_files() {
     let album = Album::new();
     let audio = Audio::noise(AudioFormat::CD, LENGTH, 37);
-    audio.write_flac(&album.path("image.flac"));
-    three_tracks("image.flac").write(&album.path("image.cue"));
+    audio.write_flac(&album.path(".splittarr-2.partial"));
+    three_tracks(".splittarr-2.partial").write(&album.path("image.cue"));
     fs::write(album.path(".splittarr-1.partial"), b"half-written")
         .expect("the leftover of an interrupted split can be written");
+
+    let original = fs::read(album.path(".splittarr-2.partial")).unwrap();
 
     let outcome = split(
         &album.path("image.cue"),
@@ -1191,13 +1193,22 @@ async fn keeping_existing_tracks_splits_again_after_an_interrupted_split() {
 
     assert_split(&outcome, album.dir(), &three_expected_tracks(&audio));
     assert_eq!(
+        fs::read(album.path(".splittarr-2.partial")).unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read(album.path(".splittarr-1.partial")).unwrap(),
+        b"half-written"
+    );
+    assert_eq!(
         entries(album.dir()),
         [
+            ".splittarr-1.partial",
+            ".splittarr-2.partial",
             "Artist - Album - 01 - One.flac",
             "Artist - Album - 02 - Two.flac",
             "Artist - Album - 03 - Three.flac",
             "image.cue",
-            "image.flac",
         ]
     );
 }
