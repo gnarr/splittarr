@@ -379,15 +379,30 @@ impl SqliteDownloadStore {
     ) -> Result<()> {
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
+        // Only a retry of the same plan can carry forward earlier publications.
+        tx.execute(
+            "DELETE FROM tracks WHERE cue_file_id = ?1 AND download_id = ?2
+             AND (?3 OR NOT EXISTS (
+                 SELECT 1 FROM cue_files WHERE id = ?1 AND split_fingerprint = ?4
+             ))",
+            params![
+                cue_sheet.id,
+                cue_sheet.download_id,
+                status.is_terminal_success(),
+                cue_sheet.split_fingerprint
+            ],
+        )?;
         tx.execute(
             "UPDATE cue_files
-             SET status = :status,
+             SET split_fingerprint = :split_fingerprint,
+                 status = :status,
                  message = :message,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = :id",
             named_params! {
                 ":id": &cue_sheet.id,
                 ":status": cue_sheet_status_to_db(status),
+                ":split_fingerprint": &cue_sheet.split_fingerprint,
                 ":message": message,
             },
         )?;
@@ -395,12 +410,14 @@ impl SqliteDownloadStore {
         for track in tracks {
             tx.execute(
                 "INSERT INTO tracks (
-                    id, path, cue_file_id, download_id, size_bytes, cleanup_status, cleanup_message, deleted_at
+                    id, path, cue_file_id, download_id, size_bytes, is_pregap, partial_identity, cleanup_status, cleanup_message, deleted_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, NULL)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, NULL)
                  ON CONFLICT(download_id, path) DO UPDATE SET
                     cue_file_id = excluded.cue_file_id,
                     size_bytes = excluded.size_bytes,
+                    is_pregap = excluded.is_pregap,
+                    partial_identity = excluded.partial_identity,
                     cleanup_status = excluded.cleanup_status,
                     cleanup_message = excluded.cleanup_message,
                     deleted_at = excluded.deleted_at",
@@ -410,6 +427,8 @@ impl SqliteDownloadStore {
                     &cue_sheet.id,
                     &cue_sheet.download_id,
                     track.size_bytes,
+                    track.is_pregap,
+                    &track.partial_identity,
                 ],
             )?;
         }
@@ -632,6 +651,28 @@ impl DownloadStore for SqliteDownloadStore {
         .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
     }
 
+    async fn forget_partials(&self, cue: &CueSheet, ids: &[String]) -> Result<()> {
+        let store = self.clone();
+        let cue_id = cue.id.clone();
+        let download_id = cue.download_id.clone();
+        let ids = ids.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = store.connect()?;
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute(
+                    "DELETE FROM tracks WHERE id = ? AND cue_file_id = ? AND download_id = ?
+                     AND path GLOB '*.partial'",
+                    params![id, cue_id, download_id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| anyhow!("blocking task failed to join: {err}"))?
+    }
+
     async fn record_track_cleanup(
         &self,
         download_id: &str,
@@ -794,6 +835,8 @@ fn cue_sheet_status_to_db(status: CueSheetStatus) -> &'static str {
         CueSheetStatus::Pending => "pending",
         CueSheetStatus::Split => "split",
         CueSheetStatus::Skipped => "skipped",
+        CueSheetStatus::TracksExist => "tracks_exist",
+        CueSheetStatus::Incomplete => "incomplete",
         CueSheetStatus::Failed => "failed",
     }
 }
@@ -802,6 +845,8 @@ fn cue_sheet_status_from_db(value: &str) -> CueSheetStatus {
     match value {
         "split" => CueSheetStatus::Split,
         "skipped" => CueSheetStatus::Skipped,
+        "tracks_exist" => CueSheetStatus::TracksExist,
+        "incomplete" => CueSheetStatus::Incomplete,
         "failed" => CueSheetStatus::Failed,
         _ => CueSheetStatus::Pending,
     }
@@ -852,7 +897,7 @@ fn lifecycle_state_from_row(
 
 fn cue_sheets_for(conn: &Connection, download_id: &str) -> rusqlite::Result<Vec<CueSheet>> {
     let mut stmt = conn.prepare(
-        "SELECT id, path, download_id, status, message, updated_at
+        "SELECT id, path, download_id, status, message, updated_at, split_fingerprint
          FROM cue_files
          WHERE download_id = ?
          ORDER BY path",
@@ -860,6 +905,7 @@ fn cue_sheets_for(conn: &Connection, download_id: &str) -> rusqlite::Result<Vec<
     let rows = stmt.query_map([download_id], |row| {
         let id: String = row.get(0)?;
         Ok(CueSheet {
+            split_fingerprint: row.get(6)?,
             tracks: tracks_for(conn, &id)?,
             id,
             path: row.get(1)?,
@@ -909,13 +955,14 @@ fn cue_sheet_by_download_and_path(
     path: &str,
 ) -> rusqlite::Result<Option<CueSheet>> {
     conn.query_row(
-        "SELECT id, path, download_id, status, message, updated_at
+        "SELECT id, path, download_id, status, message, updated_at, split_fingerprint
          FROM cue_files
          WHERE download_id = ? AND path = ?",
         params![download_id, path],
         |row| {
             let id: String = row.get(0)?;
             Ok(CueSheet {
+                split_fingerprint: row.get(6)?,
                 tracks: tracks_for(conn, &id)?,
                 id,
                 path: row.get(1)?,
@@ -934,13 +981,15 @@ fn tracks_for(
     cue_sheet_id: &str,
 ) -> Result<Vec<GeneratedTrack>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, cue_file_id, download_id, path, size_bytes, cleanup_status, cleanup_message, deleted_at
+        "SELECT id, cue_file_id, download_id, path, size_bytes, cleanup_status, cleanup_message, deleted_at, is_pregap, partial_identity
          FROM tracks
          WHERE cue_file_id = ?
          ORDER BY path",
     )?;
     let rows = stmt.query_map([cue_sheet_id], |row| {
         Ok(GeneratedTrack {
+            is_pregap: row.get(8)?,
+            partial_identity: row.get(9)?,
             id: row.get(0)?,
             cue_sheet_id: row.get(1)?,
             download_id: row.get(2)?,
@@ -1099,6 +1148,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     add_column_if_missing(
         &tx,
         "cue_files",
+        "split_fingerprint",
+        "ALTER TABLE cue_files ADD COLUMN split_fingerprint TEXT",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "cue_files",
         "updated_at",
         "ALTER TABLE cue_files ADD COLUMN updated_at TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'",
     )?;
@@ -1107,6 +1162,18 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         "tracks",
         "size_bytes",
         "ALTER TABLE tracks ADD COLUMN size_bytes INTEGER",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "tracks",
+        "is_pregap",
+        "ALTER TABLE tracks ADD COLUMN is_pregap BOOLEAN NOT NULL DEFAULT FALSE",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "tracks",
+        "partial_identity",
+        "ALTER TABLE tracks ADD COLUMN partial_identity TEXT",
     )?;
     add_column_if_missing(
         &tx,
@@ -1192,6 +1259,27 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     tx.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_download_path
          ON tracks(download_id, path)",
+        [],
+    )?;
+    // A previous version treated partially published albums as terminal rejections.
+    tx.execute(
+        "UPDATE cue_files SET status = 'incomplete'
+         WHERE status = 'failed' AND id IN (
+             SELECT cue_file_id FROM tracks GROUP BY cue_file_id
+             HAVING SUM(path GLOB '*.partial') BETWEEN 1 AND COUNT(*) - 1
+         )",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE downloads SET lifecycle_state = 'failed'
+         WHERE lifecycle_state = 'awaiting_import' AND download_id IN (
+             SELECT download_id FROM cue_files WHERE status IN ('tracks_exist', 'incomplete')
+             UNION
+             SELECT c.download_id FROM cue_files c JOIN tracks t ON t.cue_file_id = c.id
+             WHERE c.status = 'failed'
+             GROUP BY c.id
+             HAVING COUNT(*) = SUM(t.path GLOB '*.partial')
+         )",
         [],
     )?;
     tx.pragma_update(None, "user_version", 2)?;
@@ -1403,6 +1491,8 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
             }],
@@ -1498,6 +1588,8 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
             }],
@@ -1522,6 +1614,8 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(789),
             }],
@@ -1573,6 +1667,8 @@ mod tests {
             CueSheetStatus::Split,
             None,
             &[RecordedTrack {
+                partial_identity: None,
+                is_pregap: false,
                 path: "/downloads/album/01.flac".into(),
                 size_bytes: Some(456),
             }],
@@ -1663,10 +1759,14 @@ mod tests {
             None,
             &[
                 RecordedTrack {
+                    partial_identity: None,
+                    is_pregap: false,
                     path: "/downloads/album/01.flac".into(),
                     size_bytes: Some(111),
                 },
                 RecordedTrack {
+                    partial_identity: None,
+                    is_pregap: false,
                     path: "/downloads/album/02.flac".into(),
                     size_bytes: Some(222),
                 },

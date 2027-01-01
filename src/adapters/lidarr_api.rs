@@ -238,7 +238,7 @@ impl ManualImportTrigger for LidarrQueueSource {
             anyhow!("lidarr returned invalid manual import JSON: {err}; body: {body}")
         })?;
         let selection = self
-            .select_manual_import_files(&request, &candidates)
+            .select_manual_import_files(request, &candidates)
             .await?;
         let (files, diagnostic) = match selection {
             ManualImportSelection::Selected { files, diagnostic } => (files, diagnostic),
@@ -396,15 +396,28 @@ impl LidarrQueueSource {
 
     async fn select_manual_import_files(
         &self,
-        request: &ManualImportRequest,
+        mut request: ManualImportRequest,
         candidates: &[ManualImportResource],
     ) -> Result<ManualImportSelection> {
-        match select_manual_import_files(request, candidates) {
-            ManualImportSelection::Selected { files, diagnostic } => {
-                Ok(ManualImportSelection::Selected { files, diagnostic })
+        let mut selection = select_manual_import_files(&request, candidates, String::new());
+        // A hidden track may have no entry on the Lidarr release.
+        if let ManualImportSelection::Skipped { reason, .. } = &selection {
+            if !request.pregaps.is_empty() {
+                request
+                    .generated_tracks
+                    .retain(|path| !request.pregaps.contains(path));
+                request.pregaps.clear();
+                selection = select_manual_import_files(
+                    &request,
+                    candidates,
+                    format!("Retrying without pregaps: {reason}\n"),
+                );
             }
+        }
+        match selection {
+            ManualImportSelection::Selected { .. } => Ok(selection),
             ManualImportSelection::Skipped { reason, diagnostic } => {
-                self.select_fallback_manual_import_files(request, candidates, reason, diagnostic)
+                self.select_fallback_manual_import_files(&request, candidates, reason, diagnostic)
                     .await
             }
         }
@@ -1940,8 +1953,9 @@ enum ManualImportSelection {
 fn select_manual_import_files(
     request: &ManualImportRequest,
     candidates: &[ManualImportResource],
+    mut diagnostic: String,
 ) -> ManualImportSelection {
-    let mut diagnostic = manual_import_diagnostic_header(request, candidates);
+    diagnostic.push_str(&manual_import_diagnostic_header(request, candidates));
     let mut selected = Vec::with_capacity(request.generated_tracks.len());
 
     for generated_track in &request.generated_tracks {
@@ -1979,6 +1993,19 @@ fn select_manual_import_files(
             "selected tracks must resolve to one album release",
             diagnostic,
         );
+    }
+    if !request.pregaps.is_empty() {
+        let mut ids = HashSet::new();
+        if selected
+            .iter()
+            .flat_map(|file| &file.track_ids)
+            .any(|id| !ids.insert(id))
+        {
+            return skipped_selection(
+                "pregap selection contains duplicate Lidarr tracks",
+                diagnostic,
+            );
+        }
     }
     if !cue_hints_match(request, candidates, &selected) {
         diagnostic.push_str(
@@ -2267,7 +2294,7 @@ fn cue_hints_match(
         .iter()
         .map(|hint| hint.track_count)
         .sum::<usize>();
-    if expected_track_count > 0 && expected_track_count != selected.len() {
+    if expected_track_count > 0 && expected_track_count + request.pregaps.len() != selected.len() {
         return false;
     }
 
@@ -3088,6 +3115,37 @@ mod tests {
 
         assert_eq!(result, ManualImportResult::Disabled);
         assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_includes_only_uniquely_matched_pregaps() {
+        let regular = "/downloads/album/One.flac";
+        let hidden = "/downloads/album/Hidden.flac";
+        for (hidden_id, expected) in [(Some(10), 2), (None, 1), (Some(11), 1)] {
+            let mut request = manual_import_request(vec![hidden, regular], 1);
+            request.pregaps.push(PathBuf::from(hidden));
+            let candidate = |path: &str, id: i64| {
+                serde_json::from_value(serde_json::json!({
+                    "path": path, "artist": {"id": 1}, "album": {"id": 2, "title": "Album"},
+                    "albumReleaseId": 3, "tracks": [{"id": id}],
+                    "quality": {"quality": {"id": 6, "name": "FLAC"}}, "indexerFlags": 0
+                }))
+                .unwrap()
+            };
+            let mut candidates = vec![candidate(regular, 11)];
+            if let Some(id) = hidden_id {
+                candidates.push(candidate(hidden, id));
+            }
+            let selection = lidarr_client(String::new(), true)
+                .select_manual_import_files(request, &candidates)
+                .await
+                .unwrap();
+            let super::ManualImportSelection::Selected { files, .. } = selection else {
+                panic!("regular album tracks should be selected");
+            };
+            assert_eq!(files.len(), expected);
+            assert_eq!(files.last().unwrap().path, regular);
+        }
     }
 
     #[tokio::test]
@@ -4680,6 +4738,7 @@ mod tests {
                 "/downloads/album".into(),
                 "importFailed".into(),
             ),
+            pregaps: Vec::new(),
             generated_tracks: paths.into_iter().map(PathBuf::from).collect(),
             cue_hints: vec![CueMetadataHint {
                 path: PathBuf::from("/downloads/album/album.cue"),
@@ -4736,6 +4795,7 @@ mod tests {
                 output_path.into(),
                 "importFailed".into(),
             ),
+            pregaps: Vec::new(),
             generated_tracks: tracks.iter().map(|(path, _)| PathBuf::from(path)).collect(),
             cue_hints: vec![CueMetadataHint {
                 path: PathBuf::from(format!("{output_path}/album.cue")),

@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -13,14 +12,15 @@ use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use tokio::time::sleep;
 
+use crate::adapters::filesystem_cue_reader::FilesystemCueReader;
+use crate::adapters::flac_stream::open_flac_stream;
 use crate::application::ports::{
     MusicBrainzDiscLookupRequest, MusicBrainzDiscLookupResult, MusicBrainzDiscRelease,
     MusicBrainzDiscReleaseLookup,
 };
 use crate::bootstrap::settings::MusicBrainzSettings;
-use crate::cue_file::CueReader;
+use crate::domain::CdFrames;
 
-const CD_FRAMES_PER_SECOND: u64 = 75;
 const CD_LEAD_IN_FRAMES: u64 = 150;
 const CD_SAMPLE_RATE: u64 = 44_100;
 const SPLITTARR_USER_AGENT: &str = concat!("Splittarr/", env!("CARGO_PKG_VERSION"));
@@ -32,11 +32,11 @@ pub struct FilesystemMusicBrainzDiscReleaseLookup {
     base_url: String,
     client: Client,
     rate_limiter: Arc<MusicBrainzRateLimiter>,
-    cue_reader: CueReader,
+    cue_reader: FilesystemCueReader,
 }
 
 impl FilesystemMusicBrainzDiscReleaseLookup {
-    pub fn new(settings: &MusicBrainzSettings, cue_reader: CueReader) -> Self {
+    pub fn new(settings: &MusicBrainzSettings, cue_reader: FilesystemCueReader) -> Self {
         Self {
             enabled: settings.disc_lookup_enabled,
             base_url: settings.base_url.trim_end_matches('/').to_owned(),
@@ -220,7 +220,10 @@ struct AudioFileLength {
     cd_frames: u64,
 }
 
-fn build_musicbrainz_toc(cue_reader: &CueReader, cue_paths: &[PathBuf]) -> Result<MusicBrainzToc> {
+fn build_musicbrainz_toc(
+    cue_reader: &FilesystemCueReader,
+    cue_paths: &[PathBuf],
+) -> Result<MusicBrainzToc> {
     let mut diagnostic = String::new();
     if cue_paths.is_empty() {
         return Err(anyhow!("no CUE paths were provided"));
@@ -263,7 +266,11 @@ fn build_musicbrainz_toc(cue_reader: &CueReader, cue_paths: &[PathBuf]) -> Resul
                     ));
                     continue;
                 };
-                track_offsets.push(current_file_start + index_offset + CD_LEAD_IN_FRAMES);
+                let offset = current_file_start
+                    .checked_add(index_offset)
+                    .and_then(|offset| offset.checked_add(CD_LEAD_IN_FRAMES))
+                    .ok_or_else(|| anyhow!("track {} INDEX 01 exceeds the TOC range", track.no))?;
+                track_offsets.push(offset);
             }
 
             current_file_start += audio.cd_frames;
@@ -316,13 +323,7 @@ fn track_index_01_frames(track: &rcue::cue::Track) -> Option<u64> {
         .indices
         .iter()
         .find(|(index, _)| index == "01")
-        .map(|(_, duration)| duration_to_cd_frames(*duration))
-}
-
-fn duration_to_cd_frames(duration: Duration) -> u64 {
-    duration.as_secs() * CD_FRAMES_PER_SECOND
-        + ((u64::from(duration.subsec_nanos()) * CD_FRAMES_PER_SECOND + 500_000_000)
-            / 1_000_000_000)
+        .map(|(_, duration)| CdFrames::from_duration(*duration).0)
 }
 
 fn read_audio_file_length(path: &Path) -> Result<AudioFileLength> {
@@ -353,39 +354,19 @@ fn read_audio_file_length(path: &Path) -> Result<AudioFileLength> {
 }
 
 fn read_flac_file_length(path: &Path) -> Result<AudioFileLength> {
-    let output = Command::new("metaflac")
-        .arg("--show-total-samples")
-        .arg("--show-sample-rate")
-        .arg(path)
-        .output()
-        .map_err(|err| anyhow!("failed to run metaflac for {}: {err}", path.display()))?;
-    if !output.status.success() {
-        return Err(anyhow!(
-            "metaflac failed for {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let values = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.parse::<u64>())
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|err| {
-            anyhow!(
-                "metaflac output was not numeric for {}: {err}",
-                path.display()
-            )
-        })?;
-    if values.len() != 2 {
-        return Err(anyhow!(
-            "metaflac returned {} value(s) for {}, expected total samples and sample rate",
-            values.len(),
+    let stream = open_flac_stream(path)
+        .map_err(|err| anyhow!("failed to read FLAC {}: {err}", path.display()))?
+        .ok_or_else(|| anyhow!("{} holds no FLAC stream", path.display()))?;
+    let info = flac_codec::metadata::read_info(stream).map_err(|err| {
+        anyhow!(
+            "failed to read FLAC STREAMINFO of {}: {err}",
             path.display()
-        ));
-    }
-    audio_length(path, values[0], values[1])
+        )
+    })?;
+    let samples = info
+        .total_samples
+        .ok_or_else(|| anyhow!("FLAC {} does not state its length", path.display()))?;
+    audio_length(path, samples.get(), u64::from(info.sample_rate))
 }
 
 fn read_wav_file_length(path: &Path) -> Result<AudioFileLength> {
@@ -491,7 +472,7 @@ fn audio_length(path: &Path, samples: u64, sample_rate: u64) -> Result<AudioFile
         path: path.to_path_buf(),
         samples,
         sample_rate,
-        cd_frames: samples * CD_FRAMES_PER_SECOND / sample_rate,
+        cd_frames: samples * CdFrames::PER_SECOND / sample_rate,
     })
 }
 
@@ -592,18 +573,16 @@ struct MusicBrainzReleaseGroupResponse {
 mod tests {
     use std::fs;
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
+    use flac_codec::encode::{FlacSampleWriter, Options};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn cue_reader() -> CueReader {
-        CueReader::default()
+    fn cue_reader() -> FilesystemCueReader {
+        FilesystemCueReader::default()
     }
 
     #[test]
@@ -629,6 +608,24 @@ mod tests {
         assert_eq!(toc.disc_id, musicbrainz_disc_id(1, 2, 450, &[150, 300]));
         assert!(toc.diagnostic.contains("samples=176400"));
         assert!(toc.diagnostic.contains("track offsets: [150, 300]"));
+    }
+
+    #[test]
+    fn oversized_index_is_rejected_before_building_a_disc_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_wav(&tmp.path().join("one.wav"), 44_100);
+        let cue = tmp.path().join("album.cue");
+        fs::write(
+            &cue,
+            r#"FILE "one.wav" WAVE
+  TRACK 01 AUDIO
+    INDEX 01 4099276460824344:49:00
+"#,
+        )
+        .unwrap();
+
+        let err = build_musicbrainz_toc(&cue_reader(), &[cue]).unwrap_err();
+        assert!(err.to_string().contains("INDEX 01 exceeds"));
     }
 
     #[test]
@@ -718,26 +715,17 @@ FILE "two.wav" WAVE
     }
 
     #[test]
-    fn flac_length_uses_metaflac_output() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let original_path = std::env::var_os("PATH");
+    fn flac_length_comes_from_its_streaminfo() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        let metaflac = bin.join("metaflac");
-        fs::write(&metaflac, "#!/bin/sh\nprintf '88200\\n44100\\n'\n").unwrap();
-        fs::set_permissions(&metaflac, fs::Permissions::from_mode(0o755)).unwrap();
         let flac = tmp.path().join("album.flac");
-        fs::write(&flac, "").unwrap();
-        std::env::set_var("PATH", &bin);
+        let mut writer =
+            FlacSampleWriter::create(&flac, Options::default(), 44_100, 16, 2, Some(88_200 * 2))
+                .unwrap();
+        writer.write(&vec![0_i32; 88_200 * 2]).unwrap();
+        writer.finalize().unwrap();
 
         let length = read_flac_file_length(&flac).unwrap();
 
-        if let Some(path) = original_path {
-            std::env::set_var("PATH", path);
-        } else {
-            std::env::remove_var("PATH");
-        }
         assert_eq!(length.samples, 88_200);
         assert_eq!(length.sample_rate, 44_100);
         assert_eq!(length.cd_frames, 150);

@@ -1,10 +1,12 @@
 pub mod filesystem_cleanup;
 pub mod filesystem_cue_input_inspector;
+pub mod filesystem_cue_reader;
 pub mod filesystem_cue_scanner;
 pub mod filesystem_download_log;
+mod flac_stream;
 pub mod gnudb_api;
 pub mod lidarr_api;
 pub mod musicbrainz_api;
-pub mod shnsplit_splitter;
 pub mod sqlite_download_store;
+pub mod symphonia_audio_files;
 pub mod web;

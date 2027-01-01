@@ -13,7 +13,7 @@ pub async fn cleanup_processed_download<S: DownloadStore, C: TrackCleanup, L: Do
         .mark_download_cleanup_started(&download.download_id)
         .await
         .with_context(|| format!("mark cleanup started for {}", download.title))?;
-    let outcomes = match cleanup.cleanup_download_tracks(download).await {
+    let outcomes = match cleanup.cleanup_tracks(&download.cue_sheets).await {
         Ok(outcomes) => outcomes,
         Err(err) => {
             let message = format!("cleanup failed for {}: {err}", download.title);
@@ -168,6 +168,10 @@ mod tests {
             Ok(())
         }
 
+        async fn forget_partials(&self, _cue: &CueSheet, _ids: &[String]) -> Result<()> {
+            unreachable!()
+        }
+
         async fn record_track_cleanup(
             &self,
             _download_id: &str,
@@ -182,10 +186,7 @@ mod tests {
     struct FakeCleanup;
 
     impl TrackCleanup for FakeCleanup {
-        async fn cleanup_download_tracks(
-            &self,
-            _download: &TrackedDownload,
-        ) -> Result<Vec<TrackCleanupOutcome>> {
+        async fn cleanup_tracks(&self, _cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
             Ok(vec![TrackCleanupOutcome {
                 track_id: "track-1".into(),
                 status: TrackCleanupStatus::DeleteFailed,
@@ -197,10 +198,7 @@ mod tests {
     struct FailingCleanup;
 
     impl TrackCleanup for FailingCleanup {
-        async fn cleanup_download_tracks(
-            &self,
-            _download: &TrackedDownload,
-        ) -> Result<Vec<TrackCleanupOutcome>> {
+        async fn cleanup_tracks(&self, _cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
             anyhow::bail!("filesystem unavailable");
         }
     }
@@ -208,10 +206,7 @@ mod tests {
     struct SuccessfulCleanup;
 
     impl TrackCleanup for SuccessfulCleanup {
-        async fn cleanup_download_tracks(
-            &self,
-            _download: &TrackedDownload,
-        ) -> Result<Vec<TrackCleanupOutcome>> {
+        async fn cleanup_tracks(&self, _cues: &[CueSheet]) -> Result<Vec<TrackCleanupOutcome>> {
             Ok(Vec::new())
         }
     }

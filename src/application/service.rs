@@ -128,6 +128,7 @@ where
                 &self.cue_scanner,
                 &self.cue_input_inspector,
                 &self.cue_splitter,
+                &self.track_cleanup,
                 &self.manual_import,
                 &self.download_log,
                 download.clone(),
@@ -220,8 +221,13 @@ mod tests {
                 .and_then(|metadata| i64::try_from(metadata.len()).ok()))
         }
 
+        async fn is_same_file(&self, first: &Path, second: &Path) -> anyhow::Result<bool> {
+            Ok(first == second)
+        }
+
         async fn snapshot_inputs(&self, cue_path: &Path) -> anyhow::Result<CueInputSnapshot> {
             Ok(CueInputSnapshot {
+                content_fingerprint: None,
                 cue_size_bytes: fs::metadata(cue_path)
                     .ok()
                     .and_then(|metadata| i64::try_from(metadata.len()).ok()),
@@ -250,9 +256,15 @@ mod tests {
     }
 
     impl CueSplitter for FakeSplitter {
-        async fn split_cue(&self, _cue_path: &Path) -> anyhow::Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            _cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> anyhow::Result<SplitOutcome> {
             fs::write(&self.output_track, b"track").unwrap();
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Split,
                 tracks: vec![self.output_track.clone()],
                 message: None,
@@ -263,12 +275,11 @@ mod tests {
     struct FakeCleanup;
 
     impl TrackCleanup for FakeCleanup {
-        async fn cleanup_download_tracks(
+        async fn cleanup_tracks(
             &self,
-            download: &crate::domain::TrackedDownload,
+            cues: &[crate::domain::CueSheet],
         ) -> anyhow::Result<Vec<TrackCleanupOutcome>> {
-            Ok(download
-                .cue_sheets
+            Ok(cues
                 .iter()
                 .flat_map(|cue| cue.tracks.iter())
                 .map(|track| TrackCleanupOutcome {
@@ -405,12 +416,18 @@ FILE "album.flac" WAVE
     }
 
     impl CueSplitter for RejectingSplitter {
-        async fn split_cue(&self, _cue_path: &Path) -> anyhow::Result<SplitOutcome> {
+        async fn split_cue(
+            &self,
+            _cue_path: &Path,
+            _inputs: &[PathBuf],
+            _published: &[PathBuf],
+        ) -> anyhow::Result<SplitOutcome> {
             *self.calls.lock().unwrap() += 1;
             for track in &self.written {
                 fs::write(track, b"track").unwrap();
             }
             Ok(SplitOutcome {
+                pregap: None,
                 status: SplitStatus::Failed,
                 tracks: self.written.clone(),
                 message: Some("shnsplit generated 2 track(s) but cue contains 1 track(s)".into()),
